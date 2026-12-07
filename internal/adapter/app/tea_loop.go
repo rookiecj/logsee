@@ -114,9 +114,8 @@ func (m teaLoopModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case tea.KeyMsg:
-		input := teaKeyToLoopInput(msg)
 		beforeMessageID := m.state.runtimeMessageID
-		inputRedraw, quit := m.state.handleInput(m.ctx, input)
+		inputRedraw, quit := m.state.handleTeaKey(m.ctx, msg)
 		redraw, err := m.state.refreshFromSOT(m.ctx)
 		if err != nil {
 			m.err = fmt.Errorf("refresh SOT: %w", err)
@@ -215,6 +214,43 @@ func waitRuntimeMessageExpiry(id int) tea.Cmd {
 	return tea.Tick(runtimeMessageTTL, func(time.Time) tea.Msg {
 		return runtimeMessageExpiredMsg{id: id}
 	})
+}
+
+func (s *loopState) editingText() bool {
+	return !s.helpOpen && !s.historyPickerOpen && s.focus != loopFocusLogList
+}
+
+func (s *loopState) handleTeaKey(ctx context.Context, msg tea.KeyMsg) (redraw, quit bool) {
+	if msg.Type != tea.KeyRunes {
+		return s.handleInput(ctx, teaKeyToLoopInput(msg))
+	}
+	if msg.Paste {
+		if s.editingText() {
+			return s.handleInput(ctx, loopInput{event: loopEventText, text: string(msg.Runes)})
+		}
+		return false, false
+	}
+	if len(msg.Runes) < 2 || msg.Alt {
+		return s.handleInput(ctx, teaKeyToLoopInput(msg))
+	}
+
+	// Bubble Tea groups adjacent printable keys from one terminal read. Dispatch
+	// shortcuts in order, then insert the remaining runes as one text edit.
+	for i, r := range msg.Runes {
+		if s.editingText() {
+			changed, quit := s.handleInput(ctx, loopInput{event: loopEventText, text: string(msg.Runes[i:])})
+			return redraw || changed, quit
+		}
+		if r < ' ' || r >= 0x7f {
+			continue
+		}
+		changed, quit := s.handleInput(ctx, byteLoopInput(byte(r)))
+		redraw = redraw || changed
+		if quit {
+			return redraw, true
+		}
+	}
+	return redraw, false
 }
 
 func teaKeyToLoopInput(msg tea.KeyMsg) loopInput {
@@ -367,7 +403,7 @@ func (m teaLoopModel) updateAsync(msg tea.Msg) (tea.Model, tea.Cmd) {
 		beforeCursor, beforeScroll, beforeFollow, beforeRevision := s.navigation.CursorOutputIndex(), s.navigation.ScrollOffset(), s.navigation.Follow(), s.filterRevision
 		beforeMessage := s.runtimeMessageID
 		beforeIntent := s.intentRevision
-		_, quit := s.handleInput(m.ctx, teaKeyToLoopInput(msg))
+		_, quit := s.handleTeaKey(m.ctx, msg)
 		if quit {
 			return m, tea.Quit
 		}

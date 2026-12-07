@@ -193,3 +193,52 @@ func TestTeaLoopModelFullHeightViewDoesNotEndWithNewline(t *testing.T) {
 		t.Fatalf("full-height view must not end with newline that can scroll the filter row: %q", got)
 	}
 }
+
+func TestTeaKeyBurstOpensEditorAndInsertsText(t *testing.T) {
+	for _, test := range []struct {
+		name, keys, text string
+		focus            loopFocus
+	}{
+		{"filter", ":notify 한글", "notify 한글", loopFocusFilterInput},
+		{"search", "/property 한글", "property 한글", loopFocusSearchInput},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ctx := context.Background()
+			path := writeLoopLog(t, "notify property\n")
+			state, err := newLoopState(ctx, usecase.InputSession{Mode: usecase.InputModeFile}, path, usecase.LogTypePlain, 120, 10, asyncRecordLimit, t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			jobs := newSourceJobs(ctx, path)
+			defer jobs.Close()
+			model := teaLoopModel{ctx: ctx, state: state, jobs: jobs}
+			model.Update(tea.KeyMsg(tea.Key{Type: tea.KeyRunes, Runes: []rune(test.keys)}))
+			if state.focus != test.focus || !strings.Contains(model.View(), "> "+test.text+"_") {
+				t.Fatalf("keys %q did not open and populate the %s editor, focus=%v", test.keys, test.name, state.focus)
+			}
+
+			model.Update(tea.KeyMsg(tea.Key{Type: tea.KeyRunes, Runes: []rune("j/k:"), Paste: true}))
+			if !strings.Contains(model.View(), "> "+test.text+"j/k:_") {
+				t.Fatal("pasted text was not inserted literally in the editor")
+			}
+		})
+	}
+}
+
+func TestTeaKeyBurstPreservesNavigationAndIgnoresPastedShortcuts(t *testing.T) {
+	ctx := context.Background()
+	path := writeLoopLog(t, "one\ntwo\nthree\nfour\n")
+	state, err := newLoopState(ctx, usecase.InputSession{Mode: usecase.InputModeFile}, path, usecase.LogTypePlain, 120, 10, unboundedRecordLimit, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	model := teaLoopModel{ctx: ctx, state: state}
+	model.Update(tea.KeyMsg(tea.Key{Type: tea.KeyRunes, Runes: []rune("jj")}))
+	if got := state.navigation.CursorOutputIndex(); got != 2 {
+		t.Errorf("two down keys moved cursor to %d, want 2", got)
+	}
+	model.Update(tea.KeyMsg(tea.Key{Type: tea.KeyRunes, Runes: []rune(":"), Paste: true}))
+	if state.focus != loopFocusLogList {
+		t.Error("a pasted colon opened the filter editor")
+	}
+}

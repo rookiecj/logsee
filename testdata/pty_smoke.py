@@ -53,8 +53,8 @@ def run_case(stream):
                 end=time.monotonic()+2
                 while not copied.exists() and time.monotonic()<end:pump()
                 assert copied.read_text()=='one error 한글😀\nthree error', copied.read_text()
-                os.write(master,b'/');wait('> _')
-                os.write(master,b'error#red err#green\r')
+                os.write(master,b'/error#red err#green');wait('> error#red err#green_')
+                os.write(master,b'\r')
                 for _ in range(8):pump()
                 os.write(master,b'?');wait('Movement:')
                 os.write(master,b'\x1b[6~');wait('Selection:')

@@ -15,6 +15,42 @@ help, resize, quit, raw stdio preservation and terminal restoration. It answers
 terminal color/cursor queries so initialization does not depend on a terminal
 emulator. It does not write the desktop clipboard or the user's input history.
 
+## Live stdin and keyboard latency
+
+`pty_perf.py` runs the CLI in a controlling PTY with a separate input pipe.
+On Linux, use Python 3 and a built Logsee binary.
+
+```sh
+make build
+python3 testdata/pty_perf.py ./bin/logsee --editors --rate 40 --seconds 10
+python3 testdata/pty_perf.py ./bin/logsee --editors --rate 8000 \
+  --preload-lines 600000 --rows 100 --cols 220 --seconds 10
+adb -s SERIAL shell -n dumpsys -t 12 android.hardware.automotive.vehicle.IVehicle/default \
+  --events --follow | python3 testdata/pty_perf.py ./bin/logsee --live --editors --seconds 10
+```
+
+The JSON output reports latency in milliseconds and includes sample counts,
+median, p95, and maximum. `--editors` times opening the filter (`:`) and search
+(`/`) editors, inserting text after focus, and pressing the trigger and typing
+before the next terminal read. Compare `attempts` with `samples` to see input that
+did not produce the expected frame within 400 ms. The probes stop before Enter
+so they measure editing independently of applying the query. Run `--navigation`
+for Home/G or `--keys` for help. Use `--filter notify` with preloaded synthetic
+lines to apply an active filter before measuring.
+
+`pipe_to_frame_ms` samples advancing status frames using the arrival time of
+their newest ingested line. `input_to_frame_ms` includes time queued by the
+driver before it writes to the pipe. `source_read_gap_ms` measures gaps between
+reads at the driver in live mode. The driver checks persisted byte counts on
+exit and reports pending line counts, process CPU time, and peak RSS. Temporary
+input history and output files use the current directory's filesystem by default.
+Use `--work-dir` to compare disks. The PTY captures output emitted by Logsee.
+The live driver gives Logsee its own keyboard PTY. To investigate whether a
+producer reads keys, run the producer and Logsee in the same terminal with the
+normal pipeline and trace the producer's reads from its standard input.
+
+## Source indexing benchmark
+
 Run `make benchmark` for 10MiB, 100MiB and 1GiB generated files, filtered and
 unfiltered, with follow enabled and disabled. Fixtures are temporary and the OS
 page cache is warm after fixture creation. Each fixture can exceed its named size
