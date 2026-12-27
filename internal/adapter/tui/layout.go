@@ -91,6 +91,10 @@ type StatusModel struct {
 	Follow         bool
 	Wrap           bool
 
+	SignalSpec   string // key field list; empty means signal mode is off
+	SignalKeys   int
+	SignalFreeze bool
+
 	OutputPath string
 	SOTPath    string
 
@@ -469,6 +473,8 @@ var searchHighlightBackgrounds = map[string]string{
 	"orange":  "214",
 	"purple":  "129",
 	"pink":    "213",
+
+	usecase.SignalDiffColor: "30", // teal; no search color uses it
 }
 
 func searchHighlightStyle(color string, base lipgloss.Style) lipgloss.Style {
@@ -545,7 +551,7 @@ func BuildStatusbar(model StatusModel, width int) string {
 		return line
 	}
 
-	for _, key := range []string{"bm", "sel", "msg"} {
+	for _, key := range []string{"bm", "sel", "msg", "signal", "keys", "freeze"} {
 		fields = omitStatusField(fields, key)
 		fields = abbreviatePathFields(fields, width)
 		if line := joinStatusFields(fields); fits(line, width) {
@@ -574,15 +580,28 @@ func statusFields(model StatusModel) []statusField {
 	if model.Counting {
 		lineTotal = fmt.Sprintf("%d/?", model.CursorRawLine)
 	}
+	follow := onOff(model.Follow)
+	if model.SignalSpec != "" {
+		follow = "-"
+	}
 	fields := []statusField{
 		{key: "lines", value: lineTotal},
 		{key: "in", value: fmt.Sprintf("%s:%s", defaultInputMode(model.InputMode), defaultReadState(model.ReadState))},
 		{key: "type", value: formatLogType(model.LogType, model.LogTypePending)},
-		{key: "follow", value: onOff(model.Follow)},
+		{key: "follow", value: follow},
 		{key: "wrap", value: onOff(model.Wrap)},
-		{key: "out", value: defaultOutputPath(model.OutputPath), isPath: true},
-		{key: "bm", value: formatBookmarks(bookmarks)},
 	}
+	if model.SignalSpec != "" {
+		fields = append(fields,
+			statusField{key: "signal", value: model.SignalSpec},
+			statusField{key: "keys", value: strconv.Itoa(model.SignalKeys)},
+			statusField{key: "freeze", value: onOff(model.SignalFreeze)},
+		)
+	}
+	fields = append(fields,
+		statusField{key: "out", value: defaultOutputPath(model.OutputPath), isPath: true},
+		statusField{key: "bm", value: formatBookmarks(bookmarks)},
+	)
 
 	if count := statusSelectionCount(model); count > 0 {
 		fields = append(fields, statusField{key: "sel", value: strconv.Itoa(count)})

@@ -969,3 +969,143 @@ func containsLine(lines []string, want string) bool {
 	}
 	return false
 }
+
+func TestBuildStatusbarShowsSignalFieldsAfterWrap(t *testing.T) {
+	line := BuildStatusbar(StatusModel{
+		CursorRawLine: 104, TotalRawLines: 9834,
+		InputMode: InputModeStdio, ReadState: ReadStateRead,
+		LogType: usecase.LogTypePlain, Wrap: false,
+		SignalSpec: "prop,client_id", SignalKeys: 412, SignalFreeze: true,
+		OutputPath: "session.log",
+	}, 200)
+
+	for _, want := range []string{"signal:prop,client_id", "keys:412", "freeze:on"} {
+		if !strings.Contains(line, want) {
+			t.Fatalf("statusbar %q missing %q", line, want)
+		}
+	}
+	if strings.Index(line, "wrap:") > strings.Index(line, "signal:") {
+		t.Fatal("signal field must come after wrap")
+	}
+	if strings.Index(line, "signal:") > strings.Index(line, "out:") {
+		t.Fatal("signal field must come before out")
+	}
+	want := "wrap:off | signal:prop,client_id | keys:412 | freeze:on | out:session.log"
+	if !strings.Contains(line, want) {
+		t.Fatalf("statusbar %q must contain %q", line, want)
+	}
+}
+
+func TestBuildStatusbarOmitsSignalFieldsWhenModeOff(t *testing.T) {
+	line := BuildStatusbar(StatusModel{
+		CursorRawLine: 1, TotalRawLines: 10,
+		InputMode: InputModeFile, ReadState: ReadStateEOF,
+		LogType: usecase.LogTypePlain,
+	}, 200)
+
+	for _, absent := range []string{"signal:", "keys:", "freeze:"} {
+		if strings.Contains(line, absent) {
+			t.Fatalf("statusbar %q must not contain %q when signal mode is off", line, absent)
+		}
+	}
+}
+
+func TestBuildStatusbarShowsFollowDashInSignalMode(t *testing.T) {
+	for _, follow := range []bool{false, true} {
+		line := BuildStatusbar(StatusModel{
+			CursorRawLine: 1, TotalRawLines: 10,
+			InputMode: InputModeStdio, ReadState: ReadStateRead,
+			LogType: usecase.LogTypePlain, Follow: follow,
+			SignalSpec: "prop", SignalKeys: 1,
+		}, 200)
+
+		if !strings.Contains(line, "follow:-") {
+			t.Fatalf("statusbar %q must show follow:- in signal mode", line)
+		}
+		if !strings.Contains(line, "freeze:off") {
+			t.Fatalf("statusbar %q must show freeze:off when not frozen", line)
+		}
+	}
+}
+
+func TestBuildStatusbarDropsSignalFieldsAfterBookmarkSelectionAndMessage(t *testing.T) {
+	model := StatusModel{
+		CursorRawLine: 1, TotalRawLines: 10,
+		LogType:    usecase.LogTypePlain,
+		SignalSpec: "prop", SignalKeys: 1,
+		Bookmarks: []int{1}, PickedCount: 2, Message: "copied",
+	}
+	kept := "lines:1/10 | in:file:eof | type:plain | follow:- | wrap:off"
+	withSignal := kept + " | signal:prop | keys:1 | freeze:off | out:-"
+
+	if got := BuildStatusbar(model, len(withSignal)); got != withSignal {
+		t.Fatalf("statusbar = %q, want %q", got, withSignal)
+	}
+	want := kept + " | out:-"
+	if got := BuildStatusbar(model, len(want)); got != want {
+		t.Fatalf("statusbar = %q, want %q", got, want)
+	}
+}
+
+func TestStyledLogLineUsesDistinctStyleForSignalDiffColor(t *testing.T) {
+	signal := styleLogLine(LogLineModel{
+		Text:       "prop=0xA status=1",
+		Highlights: []usecase.HighlightRange{{Start: 16, End: 17, Color: usecase.SignalDiffColor}},
+	})
+	search := styleLogLine(LogLineModel{
+		Text:       "prop=0xA status=1",
+		Highlights: []usecase.HighlightRange{{Start: 16, End: 17, Color: ""}},
+	})
+
+	if signal == search {
+		t.Fatal("signal diff highlight must render differently from the default search highlight")
+	}
+
+	background := searchHighlightStyle(usecase.SignalDiffColor, logListStyle).GetBackground()
+	if background == searchHighlightStyle("", logListStyle).GetBackground() {
+		t.Fatal("signal diff background must differ from the default search background")
+	}
+	for _, name := range usecase.SearchColorNames {
+		if background == searchHighlightStyle(name, logListStyle).GetBackground() {
+			t.Fatalf("signal diff background must differ from search color %q", name)
+		}
+	}
+}
+
+func TestSignalDiffHighlightRebasesUnderWrapAndHorizontalScroll(t *testing.T) {
+	// 39 여야 한다. 40 이면 본문 폭 16에서 wrap 이 "status=" 와 "1" 을 두 줄로
+	// 갈라서, 평문 단언이 구현과 무관하게 실패한다.
+	text := strings.Repeat("a", 39) + " status=1"
+	diff := []usecase.HighlightRange{{Start: len(text) - 1, End: len(text), Color: usecase.SignalDiffColor}}
+
+	render := func(wrap bool, offset int, highlights []usecase.HighlightRange) Frame {
+		return RenderFrame(RenderModel{
+			Width: 20, Height: 10, Wrap: wrap, HorizontalOffset: offset,
+			Logs: []LogLineModel{{RawLineNumber: 1, Text: text, Highlights: highlights}},
+		})
+	}
+
+	cases := map[string]struct {
+		wrap   bool
+		offset int
+	}{
+		"wrap": {wrap: true},
+		// offset 은 40 이어야 한다. 30 이면 창이 30..46 이라 바이트 48 의 "1" 이
+		// 화면 밖이고, 그러면 이 테스트는 아무것도 확인하지 못한다.
+		"hscroll": {offset: 40},
+	}
+	for name, tc := range cases {
+		withDiff := render(tc.wrap, tc.offset, diff)
+		plain := render(tc.wrap, tc.offset, nil)
+
+		// 값이 실제로 보이는 창 안에 있어야 한다.
+		if !strings.Contains(FrameText(withDiff), "status=1") {
+			t.Fatalf("%s: 바뀐 값이 창 밖이다: %q", name, FrameText(withDiff))
+		}
+		// 강조가 재배치를 견뎌야 한다. Contains(.., "1") 로는 못 잡는다.
+		// 행 번호 거터에도 "1" 이 있어서 강조를 잃어도 늘 통과하기 때문이다.
+		if StyledFrameText(withDiff) == StyledFrameText(plain) {
+			t.Fatalf("%s: 재배치 과정에서 signal 강조가 사라졌다", name)
+		}
+	}
+}
