@@ -287,6 +287,24 @@ func TestExtractKVPairsDropsOuterOnlyWhenInnerSeparatorIsEquals(t *testing.T) {
 	}
 }
 
+func TestExtractKVPairsKeepsSpacedValueThatIsNotOneCompletePair(t *testing.T) {
+	// 공백은 있지만 라벨 형태가 아니다. 바깥을 남긴다.
+	cases := map[string]string{
+		"token: YWJj==": "YWJj==",  // 안쪽 값이 구분자뿐
+		"url: h/p?k=v":  "h/p?k=v", // 안쪽 키가 값 시작이 아님
+	}
+	for line, wantValue := range cases {
+		pairs := ExtractKVPairs(line)
+		if len(pairs) != 1 {
+			t.Fatalf("%q: pairs = %#v, want exactly 1", line, pairs)
+		}
+		wantKey, _, _ := strings.Cut(line, ":")
+		if pairs[0].Key != wantKey || pairs[0].Value != wantValue {
+			t.Fatalf("%q: pair = %#v, want %s=%s", line, pairs[0], wantKey, wantValue)
+		}
+	}
+}
+
 func TestExtractKVPairsKeepsUrlAndBase64Values(t *testing.T) {
 	var got []string
 	for _, pair := range ExtractKVPairs("url=http://h:8080 token=YWJj==") {

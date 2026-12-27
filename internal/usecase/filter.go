@@ -434,9 +434,9 @@ func ExtractKVPairs(line string) []KVPair {
 }
 
 // resolveNestedKVPairs decides which pair survives when one value holds another.
-// The outer key is a label, and is dropped, only when a space or tab follows its
-// separator and the inner separator is '=' (summary: a=1). Otherwise the value is
-// a single token and the pairs inside it are dropped (time: 10:30:00).
+// The outer pair is kept, and the pairs inside its value dropped, unless it is
+// recognized as a label: a space or tab follows its separator and its value is a
+// single complete pair (summary: a=1).
 func resolveNestedKVPairs(line string, pairs []KVPair) []KVPair {
 	kept := pairs[:0]
 	tokenEnd := -1 // end of the last kept value
@@ -445,14 +445,28 @@ func resolveNestedKVPairs(line string, pairs []KVPair) []KVPair {
 			continue
 		}
 		// Value starts strictly increase, so checking the next pair is enough.
-		holdsPair := i+1 < len(pairs) && pairs[i+1].ValueEnd <= pair.ValueEnd
-		if holdsPair && isFilterSpace(line[pair.ValueStart-1]) && kvSeparator(line, pairs[i+1]) == '=' {
+		spaced := isFilterSpace(line[pair.ValueStart-1])
+		if spaced && i+1 < len(pairs) && isSingleCompletePair(line, pair, pairs[i+1]) {
 			continue
 		}
 		kept = append(kept, pair)
 		tokenEnd = pair.ValueEnd
 	}
 	return kept
+}
+
+// isSingleCompletePair reports whether outer's value is inner written as
+// key=value: inner's key starts the value, its separator is '=', and its value
+// holds something other than separator characters.
+func isSingleCompletePair(line string, outer, inner KVPair) bool {
+	if inner.ValueEnd > outer.ValueEnd || !strings.HasPrefix(line[outer.ValueStart:], inner.Key) {
+		return false
+	}
+	// The same key text may recur later in the value, so check the position too.
+	valueStart, _, ok := scanKVValue(line, outer.ValueStart+len(inner.Key))
+	return ok && valueStart == inner.ValueStart &&
+		kvSeparator(line, inner) == '=' &&
+		strings.Trim(inner.Value, "=:") != ""
 }
 
 // kvSeparator returns the '=' or ':' that precedes pair's value.
