@@ -400,8 +400,8 @@ type KVPair struct {
 	ValueEnd   int
 }
 
-// ExtractKVPairs returns every KV pair in line, left to right. A pair whose
-// value contains another pair is dropped in favor of the inner one.
+// ExtractKVPairs returns the KV pairs in line, left to right. Nested pairs are
+// resolved by resolveNestedKVPairs.
 func ExtractKVPairs(line string) []KVPair {
 	var pairs []KVPair
 	for offset := 0; offset < len(line); {
@@ -430,18 +430,27 @@ func ExtractKVPairs(line string) []KVPair {
 			ValueEnd:   valueEnd,
 		})
 	}
-	return dropContainingKVPairs(pairs)
+	return resolveNestedKVPairs(line, pairs)
 }
 
-// dropContainingKVPairs removes pairs whose value span holds another pair's
-// value span. Value starts strictly increase, so checking the next pair is enough.
-func dropContainingKVPairs(pairs []KVPair) []KVPair {
+// resolveNestedKVPairs decides which pair survives when one value holds another.
+// A space or tab after the outer separator makes the outer key a label, so it is
+// dropped (summary: a=1). Without one the value is a single token, so the pairs
+// inside it are dropped (time=10:30:00).
+func resolveNestedKVPairs(line string, pairs []KVPair) []KVPair {
 	kept := pairs[:0]
+	tokenEnd := -1 // end of the last kept value
 	for i, pair := range pairs {
-		if i+1 < len(pairs) && pairs[i+1].ValueEnd <= pair.ValueEnd {
+		if pair.ValueStart <= tokenEnd {
+			continue
+		}
+		// Value starts strictly increase, so checking the next pair is enough.
+		holdsPair := i+1 < len(pairs) && pairs[i+1].ValueEnd <= pair.ValueEnd
+		if holdsPair && isFilterSpace(line[pair.ValueStart-1]) {
 			continue
 		}
 		kept = append(kept, pair)
+		tokenEnd = pair.ValueEnd
 	}
 	return kept
 }

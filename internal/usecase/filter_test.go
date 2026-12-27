@@ -248,6 +248,42 @@ func TestExtractKVPairsDropsOuterPairContainingInnerPair(t *testing.T) {
 	}
 }
 
+func TestExtractKVPairsKeepsValueContainingColonsWhenNoSpaceAfterSeparator(t *testing.T) {
+	// `time=` 뒤에 공백이 없으므로 값은 토큰 하나다. 안쪽 10:, 30: 이 진다.
+	pairs := ExtractKVPairs("time=10:30:00")
+
+	if len(pairs) != 1 {
+		t.Fatalf("pairs = %#v, want exactly 1", pairs)
+	}
+	if pairs[0].Key != "time" || pairs[0].Value != "10:30:00" {
+		t.Fatalf("pair = %#v, want time=10:30:00", pairs[0])
+	}
+}
+
+func TestExtractKVPairsKeepsUrlAndBase64Values(t *testing.T) {
+	var got []string
+	for _, pair := range ExtractKVPairs("url=http://h:8080 token=YWJj==") {
+		got = append(got, pair.Key+"="+pair.Value)
+	}
+
+	want := []string{"url=http://h:8080", "token=YWJj=="}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("pairs = %#v, want %#v", got, want)
+	}
+}
+
+func TestExtractKVPairsResolvesNestingAtEachLevel(t *testing.T) {
+	// summary: 는 공백이 있으니 진다. url= 는 공백이 없으니 이긴다.
+	pairs := ExtractKVPairs("summary: url=http://h:8080")
+
+	if len(pairs) != 1 {
+		t.Fatalf("pairs = %#v, want exactly 1", pairs)
+	}
+	if pairs[0].Key != "url" || pairs[0].Value != "http://h:8080" {
+		t.Fatalf("pair = %#v, want url=http://h:8080", pairs[0])
+	}
+}
+
 func TestExtractKVPairsKeepsMultibyteValueBoundaries(t *testing.T) {
 	line := "name=한글값 next=1"
 	pairs := ExtractKVPairs(line)
