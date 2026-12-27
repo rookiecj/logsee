@@ -1,0 +1,108 @@
+package usecase
+
+import (
+	"reflect"
+	"testing"
+)
+
+func TestParseSignalSpecReadsKeyFieldsAndExclusions(t *testing.T) {
+	spec, err := ParseSignalSpec("prop,client_id -time_ns -cookie", false)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if want := []string{"prop", "client_id"}; !reflect.DeepEqual(spec.KeyFields(), want) {
+		t.Fatalf("key fields = %#v, want %#v", spec.KeyFields(), want)
+	}
+}
+
+func TestParseSignalSpecRejectsInvalidInput(t *testing.T) {
+	cases := []string{
+		"",                      // 키 필드 없음
+		"-time_ns",              // 첫 토큰이 제외 토큰
+		"prop -prop",            // 키 필드를 제외로도 지정
+		"prop, -time_ns",        // 빈 키 필드
+		"prop,cli ent -time_ns", // 필드 이름에 공백
+	}
+	for _, input := range cases {
+		if _, err := ParseSignalSpec(input, false); err == nil {
+			t.Fatalf("ParseSignalSpec(%q) = nil error, want error", input)
+		}
+	}
+}
+
+func TestSignalSpecRowKeyJoinsKeyFieldValues(t *testing.T) {
+	spec, _ := ParseSignalSpec("prop,client_id", false)
+	line := "time_ns=1 prop=0x11500f33 area=0x0 client_id=3"
+
+	key, ok := spec.RowKey(line)
+	if !ok {
+		t.Fatal("RowKey ok = false, want true")
+	}
+	other, _ := spec.RowKey("time_ns=2 prop=0x11500f33 area=0x0 client_id=3")
+	if key != other {
+		t.Fatalf("same key fields gave different keys: %q vs %q", key, other)
+	}
+}
+
+func TestSignalSpecRowKeySkipsLineMissingOrEmptyKeyField(t *testing.T) {
+	spec, _ := ParseSignalSpec("prop,client_id", false)
+	cases := []string{
+		"time_ns=1 prop=0x11500f33 area=0x0", // client_id 없음
+		"time_ns=1 prop=, client_id=3",       // prop 값이 빔
+		"time_ns=1 prop= client_id=3",        // prop 이 다음 토큰을 삼켜 바깥 쌍으로 제거됨
+	}
+	for _, line := range cases {
+		if _, ok := spec.RowKey(line); ok {
+			t.Fatalf("RowKey(%q) ok = true, want false", line)
+		}
+	}
+}
+
+func TestSignalSpecRowKeyUsesFirstOccurrenceOfRepeatedKeyField(t *testing.T) {
+	spec, _ := ParseSignalSpec("prop", false)
+
+	key, ok := spec.RowKey("prop=0xAAA mid=1 prop=0xBBB")
+	if !ok {
+		t.Fatal("RowKey ok = false, want true")
+	}
+	first, _ := spec.RowKey("prop=0xAAA")
+	if key != first {
+		t.Fatalf("key = %q, want same as first occurrence %q", key, first)
+	}
+}
+
+func TestSignalSpecComparablePairsDropsKeyAndExcludedFields(t *testing.T) {
+	spec, _ := ParseSignalSpec("prop -time_ns", false)
+
+	var keys []string
+	for _, pair := range spec.ComparablePairs("time_ns=1 prop=0xA status=0 aux=1") {
+		keys = append(keys, pair.Key)
+	}
+	if want := []string{"status", "aux"}; !reflect.DeepEqual(keys, want) {
+		t.Fatalf("keys = %#v, want %#v", keys, want)
+	}
+}
+
+func TestSignalSpecIgnoreCaseMatchesFieldNames(t *testing.T) {
+	spec, _ := ParseSignalSpec("prop", true)
+
+	if _, ok := spec.RowKey("PROP=0xA"); !ok {
+		t.Fatal("ignore-case RowKey ok = false, want true")
+	}
+}
+
+func TestSignalSpecIgnoreCaseFoldsKeyValuesAndExclusions(t *testing.T) {
+	spec, err := ParseSignalSpec("prop -time_ns", true)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+
+	upper, _ := spec.RowKey("prop=0xA")
+	lower, _ := spec.RowKey("prop=0xa")
+	if upper != lower {
+		t.Fatalf("ignore-case keys differ: %q vs %q", upper, lower)
+	}
+	if pairs := spec.ComparablePairs("PROP=0xA TIME_NS=1"); len(pairs) != 0 {
+		t.Fatalf("pairs = %#v, want none", pairs)
+	}
+}
