@@ -1041,8 +1041,8 @@ func TestBuildStatusbarDropsSignalFieldsAfterBookmarkSelectionAndMessage(t *test
 	if got := BuildStatusbar(model, len(withSignal)); got != withSignal {
 		t.Fatalf("statusbar = %q, want %q", got, withSignal)
 	}
-	want := kept + " | out:-"
-	if got := BuildStatusbar(model, len(want)); got != want {
+	want := kept
+	if got := BuildStatusbar(model, len(kept+" | out:-")); got != want {
 		t.Fatalf("statusbar = %q, want %q", got, want)
 	}
 }
@@ -1107,5 +1107,25 @@ func TestSignalDiffHighlightRebasesUnderWrapAndHorizontalScroll(t *testing.T) {
 		if StyledFrameText(withDiff) == StyledFrameText(plain) {
 			t.Fatalf("%s: 재배치 과정에서 signal 강조가 사라졌다", name)
 		}
+	}
+}
+
+func TestBuildStatusbarKeepsFreezeByDroppingOutputPath(t *testing.T) {
+	model := StatusModel{
+		CursorRawLine: 1, TotalRawLines: 10,
+		LogType:    usecase.LogTypePlain,
+		SignalSpec: "prop", SignalKeys: 1, SignalFreeze: true,
+		Bookmarks: []int{1}, PickedCount: 2, Message: "copied",
+	}
+	kept := "lines:1/10 | in:file:eof | type:plain | follow:- | wrap:off"
+	want := kept + " | freeze:on"
+
+	got := BuildStatusbar(model, len(want))
+	if got != want {
+		t.Fatalf("statusbar = %q, want %q", got, want)
+	}
+	// 핵심: out 을 버려서 freeze 를 남긴다. 반대로 되면 `f` 를 눌러도 화면이 그대로다.
+	if strings.Contains(got, "out:") {
+		t.Fatalf("statusbar %q must drop the output path before freeze", got)
 	}
 }
