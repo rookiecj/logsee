@@ -85,9 +85,10 @@ func TestHelpModalBindsSignalKeysToTheirActions(t *testing.T) {
 	if signalLine == "" {
 		t.Fatal("help has no Signal line")
 	}
-	// 선택이 freeze 를 요구한다는 것도 여기서 알려야 한다. 상태바 `msg` 는 폭
-	// 약 160칸부터 보이므로, 80~120칸에서 Space 를 눌러 아무 일도 안 일어나면
-	// 화면 어디에도 이유가 없다. help 가 그 유일한 설명 자리다.
+	// 선택이 freeze 를 요구한다는 것도 여기서 알려야 한다. 39자 안내 메시지는
+	// signal:prop, 키 6개, freeze off 일 때 상태바 폭 6행 로그에서 117칸,
+	// 9999행 로그에서 123칸부터 보인다. 그보다 좁으면(80칸 포함) Space 를 눌러도
+	// 상태바에 이유가 없다. help 가 그 설명 자리다.
 	for _, want := range []string{"s open", "f freeze", "selection and copy need freeze"} {
 		if !strings.Contains(signalLine, want) {
 			t.Fatalf("Signal help line %q does not bind %q", signalLine, want)
