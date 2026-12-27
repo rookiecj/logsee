@@ -261,6 +261,9 @@ func TestParseAcceptsSignalOption(t *testing.T) {
 	if options.Signal != "prop,client_id -time_ns" {
 		t.Fatalf("Signal = %q, want %q", options.Signal, "prop,client_id -time_ns")
 	}
+	if options.InputPath != "android.log" {
+		t.Fatalf("InputPath = %q, want %q", options.InputPath, "android.log")
+	}
 }
 
 func TestParseRejectsSignalOptionWithoutValue(t *testing.T) {
