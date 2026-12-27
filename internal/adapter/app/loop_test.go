@@ -2787,7 +2787,7 @@ func TestLoopSignalModeSelectionKeysReportWhileNotFrozen(t *testing.T) {
 
 func TestLoopSignalModeShiftSelectionAccumulatesAcrossDirectionChange(t *testing.T) {
 	state := newSignalLoopState(t, []string{
-		"prop=0xA v=1", "prop=0xB v=1", "prop=0xC v=1",
+		"prop=0xA v=1", "prop=0xB v=1", "prop=0xC v=1", "prop=0xD v=1",
 	}, "prop")
 	state.toggleSignalFreeze()
 
