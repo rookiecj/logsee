@@ -275,6 +275,79 @@ func TestSignalScanCoversAStdioBurstThatLandsAfterTheFeedStarted(t *testing.T) {
 	}
 }
 
+// TestSignalScanCoversAFileThatWasEmptyWhenTheTableWasBuilt is the file half of
+// BUG-018. A file created empty and then written is never rescued by the feed
+// restart at signalJob, because an empty file is detected as plain and no log
+// type transition follows, so only the scan boundary can save it.
+func TestSignalScanCoversAFileThatWasEmptyWhenTheTableWasBuilt(t *testing.T) {
+	path := writeLoopLog(t, "")
+	state, err := newLoopState(context.Background(),
+		usecase.InputSession{Mode: usecase.InputModeFile, SOTPath: path},
+		path, usecase.LogTypePlain, 200, 10, unboundedRecordLimit, "")
+	if err != nil {
+		t.Fatalf("new loop state: %v", err)
+	}
+	if err := state.applySignalSpec("prop"); err != nil {
+		t.Fatalf("apply signal spec: %v", err)
+	}
+
+	scanSignal(t, state)
+	if !state.signalScanning() {
+		t.Fatal("the scan ended over an empty file, before any content arrived")
+	}
+
+	appendLog(t, path, "prop=0xA status=0\nprop=0xA status=1\n")
+	state.pollSignal()
+	scanSignal(t, state)
+	state.flushSignal()
+
+	rows := state.visibleLogLines()
+	if len(rows) != 1 || rows[0].RawLineNumber != 2 {
+		t.Fatalf("rows = %#v, want one key at raw line 2", rows)
+	}
+	if got := highlightedTexts(rows[0], usecase.SignalDiffColor); len(got) != 1 || got[0] != "1" {
+		t.Fatalf("highlighted %#v, want the changed status value only", got)
+	}
+}
+
+// TestSignalScanRebuildsEveryKeyAfterTheFeedResetsTheSeed guards the second path
+// of BUG-018. startSignalFeed resets whatever seedPendingSignalTable filled from
+// the loaded window, which it must, because the feed rescans from line 1 and
+// applying a record twice would push a key's baseline onto its own duplicate.
+// The reset may therefore not lose anything: the rescan must restore every key,
+// including those the one-screen seed never held, and their highlights with them.
+func TestSignalScanRebuildsEveryKeyAfterTheFeedResetsTheSeed(t *testing.T) {
+	var lines []string
+	for i := range 20 {
+		lines = append(lines,
+			fmt.Sprintf("prop=%d status=0", i),
+			fmt.Sprintf("prop=%d status=1", i))
+	}
+	state := newSignalLoopState(t, lines, "prop")
+	state.readState = tui.ReadStateRead // a stdio stream that has not ended
+	seeded := state.signalTable.Len()
+	if seeded == 0 || seeded >= 20 {
+		t.Fatalf("seeded Len() = %d, want a partial one-screen seed", seeded)
+	}
+
+	scanSignal(t, state)
+	state.flushSignal()
+	state.flushSignal() // the stream is idle, so the second tick settles the scan
+
+	if got := state.signalTable.Len(); got != 20 {
+		t.Fatalf("Len() = %d after the rescan, want every one of the 20 keys", got)
+	}
+	rows := state.visibleLogLines()
+	if len(rows) == 0 {
+		t.Fatal("the reset left the table empty")
+	}
+	for i, row := range rows {
+		if got := highlightedTexts(row, usecase.SignalDiffColor); len(got) != 1 || got[0] != "1" {
+			t.Fatalf("row %d (%q) highlighted %#v, want the changed status value only", i, row.Text, got)
+		}
+	}
+}
+
 // TestSignalScanStaysOpenWhileTheStdioStreamKeepsGrowing is the large burst in
 // miniature. A scan that ends between two deliveries publishes the keys it has,
 // and the next flush then wipes their highlights, because those keys received

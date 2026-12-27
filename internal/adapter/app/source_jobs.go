@@ -558,18 +558,34 @@ func (s *loopState) applySignalResult(result signalResult) {
 	}
 	feed.next, feed.partial = result.next, result.partial
 	feed.due = feed.due || result.more
-	if !result.more && !s.signalStreamArriving() {
+	if !result.more && !s.signalScanAwaitsContent() {
 		s.endSignalScan()
 	}
 	s.noteSignalKeyCap()
 }
 
 // signalStreamArriving reports whether a stdio stream is still being copied into
-// the SOT. Catching up with the SOT means nothing then: the rest of the burst is
-// still on its way, and ending the scan there leaves it to the live phase, where
-// the first flush of a key has no baseline to compare against.
+// the SOT. It reads the runtime's own record of the stream, not
+// InputSession.Progress, whose EOF is true for every file session because such a
+// session has no progress to report (internal/usecase/input.go:142-145).
+// newLoopState starts at ReadStateEOF, so a file session never reports an
+// arriving stream.
 func (s *loopState) signalStreamArriving() bool {
 	return s.readState == tui.ReadStateRead
+}
+
+// signalScanAwaitsContent reports whether reaching the end of the source proves
+// nothing yet, so the scan must stay open. Two cases say it does. A scan that
+// has read no line at all has seen an empty source, and the content it exists to
+// absorb is still to come; this holds for a file created empty as much as for a
+// stdio SOT that the stream has not reached. And while a stdio stream is still
+// being copied, the rest of the burst is on its way. Ending the scan in either
+// case leaves the records to the live phase, where a key's first flush has no
+// baseline to compare against, so a burst that lands inside one flush interval
+// shows nothing.
+func (s *loopState) signalScanAwaitsContent() bool {
+	feed := s.signalFeed
+	return feed != nil && (feed.next <= 1 || s.signalStreamArriving())
 }
 
 // endSignalScan leaves the scan phase and publishes one row per key, each with
@@ -587,9 +603,10 @@ func (s *loopState) endSignalScan() {
 // settleSignalScan ends a scan that waits only for more of an arriving stdio
 // stream. The flush tick is the settle point: the feed is idle and the stream
 // delivered no line during the whole interval, so the burst has ended. A stream
-// that keeps delivering keeps the scan open, exactly as a large file does, and
-// silence before the first line does not settle anything, because a dump may
-// start late.
+// that keeps delivering keeps the scan open, exactly as a large file does.
+// Silence before the first line settles nothing, because a dump may answer late,
+// as `adb logcat -d` does; such a scan ends on the catch-up after its first
+// line instead.
 func (s *loopState) settleSignalScan() {
 	feed := s.signalFeed
 	if feed == nil || !feed.scanning || feed.due || feed.busy || feed.next <= 1 {
