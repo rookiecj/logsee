@@ -434,9 +434,9 @@ func ExtractKVPairs(line string) []KVPair {
 }
 
 // resolveNestedKVPairs decides which pair survives when one value holds another.
-// A space or tab after the outer separator makes the outer key a label, so it is
-// dropped (summary: a=1). Without one the value is a single token, so the pairs
-// inside it are dropped (time=10:30:00).
+// The outer key is a label, and is dropped, only when a space or tab follows its
+// separator and the inner separator is '=' (summary: a=1). Otherwise the value is
+// a single token and the pairs inside it are dropped (time: 10:30:00).
 func resolveNestedKVPairs(line string, pairs []KVPair) []KVPair {
 	kept := pairs[:0]
 	tokenEnd := -1 // end of the last kept value
@@ -446,13 +446,22 @@ func resolveNestedKVPairs(line string, pairs []KVPair) []KVPair {
 		}
 		// Value starts strictly increase, so checking the next pair is enough.
 		holdsPair := i+1 < len(pairs) && pairs[i+1].ValueEnd <= pair.ValueEnd
-		if holdsPair && isFilterSpace(line[pair.ValueStart-1]) {
+		if holdsPair && isFilterSpace(line[pair.ValueStart-1]) && kvSeparator(line, pairs[i+1]) == '=' {
 			continue
 		}
 		kept = append(kept, pair)
 		tokenEnd = pair.ValueEnd
 	}
 	return kept
+}
+
+// kvSeparator returns the '=' or ':' that precedes pair's value.
+func kvSeparator(line string, pair KVPair) byte {
+	sep := pair.ValueStart - 1
+	for isFilterSpace(line[sep]) {
+		sep--
+	}
+	return line[sep]
 }
 
 // scanKVValue reads the separator and value that follow a key ending at keyEnd

@@ -2,6 +2,7 @@ package usecase
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 	"unicode/utf8"
 )
@@ -257,6 +258,32 @@ func TestExtractKVPairsKeepsValueContainingColonsWhenNoSpaceAfterSeparator(t *te
 	}
 	if pairs[0].Key != "time" || pairs[0].Value != "10:30:00" {
 		t.Fatalf("pair = %#v, want time=10:30:00", pairs[0])
+	}
+}
+
+func TestExtractKVPairsKeepsSpacedLabelWhoseValueHoldsColons(t *testing.T) {
+	// 공백은 있지만 안쪽 구분자가 `:` 다. 값은 토큰 하나이므로 time 이 이긴다.
+	for _, line := range []string{"time: 10:30:00", "url: http://h:8080"} {
+		pairs := ExtractKVPairs(line)
+		if len(pairs) != 1 {
+			t.Fatalf("%q: pairs = %#v, want exactly 1", line, pairs)
+		}
+		key, value, _ := strings.Cut(line, ": ")
+		if pairs[0].Key != key || pairs[0].Value != value {
+			t.Fatalf("%q: pair = %#v, want %s=%s", line, pairs[0], key, value)
+		}
+	}
+}
+
+func TestExtractKVPairsDropsOuterOnlyWhenInnerSeparatorIsEquals(t *testing.T) {
+	// 공백이 없으면 안쪽 `=` 도 바깥을 못 이긴다.
+	pairs := ExtractKVPairs("token=abc=def")
+
+	if len(pairs) != 1 {
+		t.Fatalf("pairs = %#v, want exactly 1", pairs)
+	}
+	if pairs[0].Key != "token" || pairs[0].Value != "abc=def" {
+		t.Fatalf("pair = %#v, want token=abc=def", pairs[0])
 	}
 }
 
