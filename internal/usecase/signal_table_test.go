@@ -284,7 +284,10 @@ func TestSignalTableScanPhaseEmitsNoRowsBeforeEndScan(t *testing.T) {
 	}
 }
 
-func TestSignalTableSingleRecordKeyHasNoHighlightAfterScan(t *testing.T) {
+// scan 단계의 판별자는 이 테스트가 아니라 ...DiffsLastTwoRecords 다. 레코드가
+// 하나뿐이면 scan 이든 live 든 baseline 이 없어서 결과가 같다. 이 테스트는
+// "한 번만 본 키는 강조하지 않는다"를 고정한다.
+func TestSignalTableSingleRecordKeyHasNoHighlight(t *testing.T) {
 	table := newTestSignalTable(t, "prop")
 
 	table.BeginScan()
@@ -304,17 +307,20 @@ func TestSignalTableRejectsNewKeysAtCapButKeepsUpdatingExistingOnes(t *testing.T
 	table.Apply(OutputLogRecord{RawLineNumber: 2, Text: "prop=0xB status=0"})
 	table.Flush()
 	table.Apply(OutputLogRecord{RawLineNumber: 3, Text: "prop=0xC status=0"}) // 거절
-	table.Apply(OutputLogRecord{RawLineNumber: 4, Text: "prop=0xA status=1"}) // 갱신은 통과
+	table.Apply(OutputLogRecord{RawLineNumber: 4, Text: "prop=0xC status=1"}) // 같은 새 키, 또 거절
+	table.Apply(OutputLogRecord{RawLineNumber: 5, Text: "prop=0xA status=1"}) // 갱신은 통과
 	table.Flush()
 
 	if got := table.Len(); got != 2 {
 		t.Fatalf("Len() = %d, want 2 at cap", got)
 	}
-	if got := table.RejectedKeys(); got != 1 {
-		t.Fatalf("RejectedKeys() = %d, want 1", got)
+	// 레코드를 센다. 키를 세면 2가 아니라 1이 된다. 서로 다른 키를 기억하려면
+	// 메모리가 무한히 늘어서 상한의 목적을 깬다.
+	if got := table.RejectedRecords(); got != 2 {
+		t.Fatalf("RejectedRecords() = %d, want 2 rejected records", got)
 	}
-	if got := table.Rows()[0].Record.RawLineNumber; got != 4 {
-		t.Fatalf("existing key raw line = %d, want 4", got)
+	if got := table.Rows()[0].Record.RawLineNumber; got != 5 {
+		t.Fatalf("existing key raw line = %d, want 5", got)
 	}
 }
 
@@ -363,17 +369,17 @@ func TestSignalTableCountsEveryRejectedRecordUntilReset(t *testing.T) {
 	table.Apply(OutputLogRecord{RawLineNumber: 1, Text: "prop=0xA status=0"})
 	table.Apply(OutputLogRecord{RawLineNumber: 2, Text: "prop=0xA status=1"})
 	table.Apply(OutputLogRecord{RawLineNumber: 3, Text: "layer=vhal status=0"})
-	if got := table.RejectedKeys(); got != 0 {
-		t.Fatalf("RejectedKeys() = %d, want 0 for updates and unkeyed lines", got)
+	if got := table.RejectedRecords(); got != 0 {
+		t.Fatalf("RejectedRecords() = %d, want 0 for updates and unkeyed lines", got)
 	}
 	table.Apply(OutputLogRecord{RawLineNumber: 4, Text: "prop=0xB status=0"})
 	table.Apply(OutputLogRecord{RawLineNumber: 5, Text: "prop=0xC status=0"})
 	table.Apply(OutputLogRecord{RawLineNumber: 6, Text: "prop=0xB status=1"})
-	if got := table.RejectedKeys(); got != 3 {
-		t.Fatalf("RejectedKeys() = %d, want 3", got)
+	if got := table.RejectedRecords(); got != 3 {
+		t.Fatalf("RejectedRecords() = %d, want 3", got)
 	}
 	table.Reset()
-	if got := table.RejectedKeys(); got != 0 {
-		t.Fatalf("RejectedKeys() = %d, want 0 after Reset", got)
+	if got := table.RejectedRecords(); got != 0 {
+		t.Fatalf("RejectedRecords() = %d, want 0 after Reset", got)
 	}
 }

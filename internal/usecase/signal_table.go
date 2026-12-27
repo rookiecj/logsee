@@ -101,10 +101,10 @@ func (t *SignalTable) EndScan() {
 	t.Flush()
 }
 
-// RejectedKeys returns how many records were rejected because their key was new
+// RejectedRecords returns how many records were rejected because their key was new
 // and the table was full. A rejected key counts again each time it arrives,
 // which keeps memory bounded.
-func (t *SignalTable) RejectedKeys() int {
+func (t *SignalTable) RejectedRecords() int {
 	return t.rejected
 }
 
