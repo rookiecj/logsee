@@ -22,17 +22,21 @@ type SignalTableOptions struct {
 }
 
 // SignalTable holds one row per key, in the order the keys first arrived. It
-// keeps at most two records per key: the last flushed one and the latest one.
+// keeps at most two records per key: a baseline and the latest one. The baseline
+// is the last flushed record, or the previous arrival during a scan.
 type SignalTable struct {
-	options SignalTableOptions
-	entries []signalEntry
-	index   map[string]int // key to position in entries
-	flushed int            // leading entries that have been flushed
+	options  SignalTableOptions
+	entries  []signalEntry
+	index    map[string]int // key to position in entries
+	flushed  int            // leading entries that have been flushed
+	scanning bool
+	rejected int
 }
 
 type signalEntry struct {
-	row    SignalRow // row.Record is the baseline once flushed
-	latest OutputLogRecord
+	row         SignalRow // row.Record is the baseline if hasBaseline
+	latest      OutputLogRecord
+	hasBaseline bool
 }
 
 // NewSignalTable returns an empty table.
@@ -41,17 +45,24 @@ func NewSignalTable(options SignalTableOptions) *SignalTable {
 }
 
 // Apply records the latest line of its key without changing Rows. A line with no
-// row key is skipped, and at MaxKeys a new key is rejected.
+// row key is skipped, and at MaxKeys a new key is rejected. During a scan, the
+// previous record of the key becomes its baseline.
 func (t *SignalTable) Apply(record OutputLogRecord) {
 	key, ok := t.options.Spec.RowKey(record.Text)
 	if !ok {
 		return
 	}
 	if i, ok := t.index[key]; ok {
-		t.entries[i].latest = record
+		entry := &t.entries[i]
+		if t.scanning {
+			entry.row.Record = entry.latest
+			entry.hasBaseline = true
+		}
+		entry.latest = record
 		return
 	}
 	if len(t.entries) >= t.options.MaxKeys {
+		t.rejected++
 		return
 	}
 	t.index[key] = len(t.entries)
@@ -59,17 +70,42 @@ func (t *SignalTable) Apply(record OutputLogRecord) {
 }
 
 // Flush publishes the latest record of each key and highlights the values that
-// differ from the previously flushed one.
+// differ from the baseline. It does nothing during a scan.
 func (t *SignalTable) Flush() {
+	if t.scanning {
+		return
+	}
 	for i := range t.entries {
 		entry := &t.entries[i]
 		entry.row.Highlights = nil
-		if i < t.flushed {
+		if entry.hasBaseline {
 			entry.row.Highlights = t.diff(entry.row.Record.Text, entry.latest.Text)
 		}
 		entry.row.Record = entry.latest
+		entry.hasBaseline = true
 	}
 	t.flushed = len(t.entries)
+}
+
+// BeginScan starts the scan phase, used while existing lines are read at once.
+// Rows stays empty until EndScan.
+func (t *SignalTable) BeginScan() {
+	t.scanning = true
+	t.flushed = 0
+}
+
+// EndScan flushes once, so each key shows the change between its last two
+// records, and returns to the live phase.
+func (t *SignalTable) EndScan() {
+	t.scanning = false
+	t.Flush()
+}
+
+// RejectedKeys returns how many records were rejected because their key was new
+// and the table was full. A rejected key counts again each time it arrives,
+// which keeps memory bounded.
+func (t *SignalTable) RejectedKeys() int {
+	return t.rejected
 }
 
 // Rows returns a copy of the flushed rows.
@@ -87,11 +123,13 @@ func (t *SignalTable) Len() int {
 	return t.flushed
 }
 
-// Reset drops every key.
+// Reset drops every key and returns to the live phase.
 func (t *SignalTable) Reset() {
 	t.entries = nil
 	t.index = map[string]int{}
 	t.flushed = 0
+	t.scanning = false
+	t.rejected = 0
 }
 
 // diff returns the value spans of latest that differ from baseline. Repeated

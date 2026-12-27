@@ -241,3 +241,139 @@ func TestSignalDiffColorIsNotASearchColor(t *testing.T) {
 		t.Fatalf("%q collides with a search color name", SignalDiffColor)
 	}
 }
+
+func TestSignalTableScanPhaseDiffsLastTwoRecords(t *testing.T) {
+	table := newTestSignalTable(t, "prop")
+
+	table.BeginScan()
+	table.Apply(OutputLogRecord{RawLineNumber: 1, Text: "prop=0xA status=0 aux=1"})
+	table.Apply(OutputLogRecord{RawLineNumber: 2, Text: "prop=0xA status=0 aux=2"})
+	last := "prop=0xA status=1 aux=2"
+	table.Apply(OutputLogRecord{RawLineNumber: 3, Text: last})
+	table.EndScan()
+
+	rows := table.Rows()
+	if len(rows) != 1 {
+		t.Fatalf("len(rows) = %d, want 1", len(rows))
+	}
+	if rows[0].Record.RawLineNumber != 3 {
+		t.Fatalf("raw line = %d, want the last record 3", rows[0].Record.RawLineNumber)
+	}
+	if len(rows[0].Highlights) != 1 {
+		t.Fatalf("highlights = %#v, want exactly 1 (status only)", rows[0].Highlights)
+	}
+	got := rows[0].Highlights[0]
+	if last[got.Start:got.End] != "1" {
+		t.Fatalf("highlighted %q, want %q", last[got.Start:got.End], "1")
+	}
+}
+
+func TestSignalTableScanPhaseEmitsNoRowsBeforeEndScan(t *testing.T) {
+	table := newTestSignalTable(t, "prop")
+
+	table.BeginScan()
+	table.Apply(OutputLogRecord{RawLineNumber: 1, Text: "prop=0xA status=0"})
+	table.Flush() // scan 중 flush 는 무시된다
+	if rows := table.Rows(); len(rows) != 0 {
+		t.Fatalf("rows = %#v, want none during scan", rows)
+	}
+
+	table.EndScan()
+	if got := len(table.Rows()); got != 1 {
+		t.Fatalf("rows after EndScan = %d, want 1", got)
+	}
+}
+
+func TestSignalTableSingleRecordKeyHasNoHighlightAfterScan(t *testing.T) {
+	table := newTestSignalTable(t, "prop")
+
+	table.BeginScan()
+	table.Apply(OutputLogRecord{RawLineNumber: 1, Text: "prop=0xA status=0"})
+	table.EndScan()
+
+	if got := len(table.Rows()[0].Highlights); got != 0 {
+		t.Fatalf("highlights = %d, want 0", got)
+	}
+}
+
+func TestSignalTableRejectsNewKeysAtCapButKeepsUpdatingExistingOnes(t *testing.T) {
+	spec, _ := ParseSignalSpec("prop", false)
+	table := NewSignalTable(SignalTableOptions{Spec: spec, MaxKeys: 2})
+
+	table.Apply(OutputLogRecord{RawLineNumber: 1, Text: "prop=0xA status=0"})
+	table.Apply(OutputLogRecord{RawLineNumber: 2, Text: "prop=0xB status=0"})
+	table.Flush()
+	table.Apply(OutputLogRecord{RawLineNumber: 3, Text: "prop=0xC status=0"}) // 거절
+	table.Apply(OutputLogRecord{RawLineNumber: 4, Text: "prop=0xA status=1"}) // 갱신은 통과
+	table.Flush()
+
+	if got := table.Len(); got != 2 {
+		t.Fatalf("Len() = %d, want 2 at cap", got)
+	}
+	if got := table.RejectedKeys(); got != 1 {
+		t.Fatalf("RejectedKeys() = %d, want 1", got)
+	}
+	if got := table.Rows()[0].Record.RawLineNumber; got != 4 {
+		t.Fatalf("existing key raw line = %d, want 4", got)
+	}
+}
+
+func TestSignalTableReturnsToLivePhaseAfterEndScan(t *testing.T) {
+	table := newTestSignalTable(t, "prop")
+
+	table.BeginScan()
+	table.Apply(OutputLogRecord{RawLineNumber: 1, Text: "prop=0xA status=0 aux=1"})
+	table.EndScan()
+	table.Apply(OutputLogRecord{RawLineNumber: 2, Text: "prop=0xA status=1 aux=1"})
+	table.Apply(OutputLogRecord{RawLineNumber: 3, Text: "prop=0xA status=1 aux=9"})
+	table.Flush()
+
+	// A table still scanning would ignore Flush, or compare only lines 2 and 3.
+	row := table.Rows()[0]
+	var covered []string
+	for _, highlight := range row.Highlights {
+		covered = append(covered, row.Record.Text[highlight.Start:highlight.End])
+	}
+	if want := []string{"1", "9"}; row.Record.RawLineNumber != 3 || !reflect.DeepEqual(covered, want) {
+		t.Fatalf("line %d highlighted %#v, want line 3 with %#v", row.Record.RawLineNumber, covered, want)
+	}
+}
+
+func TestSignalTableHidesRowsWhenScanStartsAfterFlush(t *testing.T) {
+	table := newTestSignalTable(t, "prop")
+
+	table.Apply(OutputLogRecord{RawLineNumber: 1, Text: "prop=0xA status=0"})
+	table.Flush()
+	table.BeginScan()
+	table.Apply(OutputLogRecord{RawLineNumber: 2, Text: "prop=0xA status=1"})
+	table.Apply(OutputLogRecord{RawLineNumber: 3, Text: "prop=0xA status=2"})
+
+	if rows := table.Rows(); len(rows) != 0 || table.Len() != 0 {
+		t.Fatalf("Len() = %d, rows = %#v, want none during scan", table.Len(), rows)
+	}
+}
+
+func TestSignalTableCountsEveryRejectedRecordUntilReset(t *testing.T) {
+	spec, err := ParseSignalSpec("prop", false)
+	if err != nil {
+		t.Fatalf("parse spec: %v", err)
+	}
+	table := NewSignalTable(SignalTableOptions{Spec: spec, MaxKeys: 1})
+
+	table.Apply(OutputLogRecord{RawLineNumber: 1, Text: "prop=0xA status=0"})
+	table.Apply(OutputLogRecord{RawLineNumber: 2, Text: "prop=0xA status=1"})
+	table.Apply(OutputLogRecord{RawLineNumber: 3, Text: "layer=vhal status=0"})
+	if got := table.RejectedKeys(); got != 0 {
+		t.Fatalf("RejectedKeys() = %d, want 0 for updates and unkeyed lines", got)
+	}
+	table.Apply(OutputLogRecord{RawLineNumber: 4, Text: "prop=0xB status=0"})
+	table.Apply(OutputLogRecord{RawLineNumber: 5, Text: "prop=0xC status=0"})
+	table.Apply(OutputLogRecord{RawLineNumber: 6, Text: "prop=0xB status=1"})
+	if got := table.RejectedKeys(); got != 3 {
+		t.Fatalf("RejectedKeys() = %d, want 3", got)
+	}
+	table.Reset()
+	if got := table.RejectedKeys(); got != 0 {
+		t.Fatalf("RejectedKeys() = %d, want 0 after Reset", got)
+	}
+}
