@@ -48,7 +48,19 @@ func (s *loopState) recordSearchHistory() {
 	s.persistInputHistory()
 }
 
+func (s *loopState) recordSignalHistory() {
+	s.inputHistory.Signal = usecase.RecordChannelHistory(s.inputHistory.Signal, s.signalSpec.Input())
+	s.persistInputHistory()
+}
+
+func (s *loopState) openSignalHistoryPicker() {
+	s.openFilterHistoryPicker()
+	s.historyPickerSignal = true
+	s.syncHistoryPickerScrollToIndex()
+}
+
 func (s *loopState) openFilterHistoryPicker() {
+	s.historyPickerSignal = false
 	s.historyPickerOpen = true
 	s.historyPickerFilter = true
 	s.historyPickerIndex = 0
@@ -57,6 +69,7 @@ func (s *loopState) openFilterHistoryPicker() {
 }
 
 func (s *loopState) openSearchHistoryPicker() {
+	s.historyPickerSignal = false
 	s.historyPickerOpen = true
 	s.historyPickerFilter = false
 	s.historyPickerIndex = 0
@@ -69,6 +82,9 @@ func (s *loopState) closeHistoryPicker() {
 }
 
 func (s *loopState) historyPickerItems() []string {
+	if s.historyPickerSignal {
+		return append([]string(nil), s.inputHistory.Signal.History...)
+	}
 	if s.historyPickerFilter {
 		return append([]string(nil), s.inputHistory.Filter.History...)
 	}
@@ -76,6 +92,9 @@ func (s *loopState) historyPickerItems() []string {
 }
 
 func (s *loopState) historyPickerTitle() string {
+	if s.historyPickerSignal {
+		return "Signal history"
+	}
 	if s.historyPickerFilter {
 		return "Filter history"
 	}
@@ -89,7 +108,11 @@ func (s *loopState) applyHistoryPickerSelection() {
 		return
 	}
 	value := items[s.historyPickerIndex]
-	if s.historyPickerFilter {
+	if s.historyPickerSignal {
+		s.signalEditingText = value
+		s.signalCursor = runeCount(value)
+		s.signalError = ""
+	} else if s.historyPickerFilter {
 		s.filterEditingText = value
 		s.filterCursor = runeCount(value)
 		s.filterError = ""

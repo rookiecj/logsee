@@ -114,12 +114,12 @@ func Run(ctx context.Context, options cli.Options, stdin io.Reader, stdout io.Wr
 			clipboardWriter = clipboardadapter.DefaultWriter()
 		}
 		if runOptions.UseBubbleTea {
-			return runBubbleTeaLoop(ctx, session, sourcePath, logType, width, height, keyInput, stdout, stream, clipboardWriter, homeDir)
+			return runBubbleTeaLoop(ctx, session, sourcePath, logType, width, height, keyInput, stdout, stream, clipboardWriter, homeDir, options.Signal)
 		}
-		return runInteractiveLoop(ctx, session, sourcePath, logType, width, height, keyInput, stdout, stream, clipboardWriter, homeDir)
+		return runInteractiveLoop(ctx, session, sourcePath, logType, width, height, keyInput, stdout, stream, clipboardWriter, homeDir, options.Signal)
 	}
 
-	frame, err := buildInitialFrame(ctx, session, sourcePath, logType, width, height, homeDir)
+	frame, err := buildInitialFrame(ctx, session, sourcePath, logType, width, height, homeDir, options.Signal)
 	if err != nil {
 		return err
 	}
@@ -229,11 +229,12 @@ func resolveSessionLogType(ctx context.Context, session usecase.InputSession, op
 	return session.DetectLogType(ctx, configured)
 }
 
-func buildInitialFrame(ctx context.Context, session usecase.InputSession, sourcePath string, logType usecase.LogType, width, height int, homeDir string) (tui.Frame, error) {
+func buildInitialFrame(ctx context.Context, session usecase.InputSession, sourcePath string, logType usecase.LogType, width, height int, homeDir, signal string) (tui.Frame, error) {
 	state, err := newLoopState(ctx, session, sourcePath, logType, width, height, height-3, homeDir)
 	if err != nil {
 		return tui.Frame{}, err
 	}
+	state.applyStartupSignal(signal)
 	return state.renderFrame(), nil
 }
 
@@ -333,6 +334,7 @@ const (
 	loopFocusLogList loopFocus = iota
 	loopFocusFilterInput
 	loopFocusSearchInput
+	loopFocusSignalInput
 )
 
 type loopMode int
@@ -340,6 +342,7 @@ type loopMode int
 const (
 	loopModeSelection loopMode = iota
 	loopModeSearch
+	loopModeSignal
 )
 
 type loopState struct {
@@ -392,6 +395,7 @@ type loopState struct {
 	inputHistory        usecase.InputHistorySnapshot
 	historyPickerOpen   bool
 	historyPickerFilter bool
+	historyPickerSignal bool // takes precedence over historyPickerFilter
 	historyPickerIndex  int
 	historyPickerScroll int
 	helpOpen            bool
@@ -404,6 +408,19 @@ type loopState struct {
 	runtimeMessage          string
 	runtimeMessageTransient bool
 	runtimeMessageID        int
+
+	// Signal mode is on while signalTable is not nil. navigation then indexes
+	// the signal rows, and logNavigation keeps the log list position that the
+	// source refresh reads from.
+	signalTable          *usecase.SignalTable
+	signalSpec           usecase.SignalSpec
+	signalFreeze         bool
+	signalRebuildPending bool // the table waits for records to be loaded
+	signalCapNotified    bool
+	logNavigation        *usecase.NavigationState
+	signalEditingText    string
+	signalCursor         int
+	signalError          string
 }
 
 func (s *loopState) renderFrame() tui.Frame {
@@ -423,6 +440,8 @@ func (s *loopState) renderFrame() tui.Frame {
 		HistoryPickerItems:        s.historyPickerItems(),
 		HistoryPickerIndex:        s.historyPickerIndex,
 		HistoryPickerScrollOffset: s.historyPickerScroll,
+		SignalInputOpen:           s.focus == loopFocusSignalInput,
+		SignalInput:               tui.TextInputModel{Text: s.signalEditingText, Error: s.signalError, Editing: true, CursorPos: s.signalCursor},
 		Wrap:                      s.wrap,
 		HorizontalOffset:          s.horizontalOffset,
 		Status: tui.StatusModel{
@@ -434,6 +453,9 @@ func (s *loopState) renderFrame() tui.Frame {
 			LogType:       s.logType,
 			Follow:        s.navigation.Follow(),
 			Wrap:          s.wrap,
+			SignalSpec:    s.signalSpec.Input(),
+			SignalKeys:    s.signalKeys(),
+			SignalFreeze:  s.signalFreeze,
 			OutputPath:    s.session.OutPath,
 			SOTPath:       s.session.SOTPath,
 			FilterText:    s.filterText,
@@ -470,6 +492,9 @@ func (s *loopState) searchInputModel() tui.TextInputModel {
 }
 
 func (s *loopState) visibleLogLines() []tui.LogLineModel {
+	if s.signalActive() {
+		return s.visibleSignalLines()
+	}
 	if s.listHeight <= 0 || len(s.records) == 0 {
 		return nil
 	}
@@ -516,6 +541,13 @@ func (s *loopState) visibleLogLines() []tui.LogLineModel {
 }
 
 func (s *loopState) cursorRawLine() int {
+	if s.signalActive() {
+		rows := s.signalRecords()
+		if index := s.navigation.CursorOutputIndex(); index < len(rows) {
+			return rows[index].RawLineNumber
+		}
+		return 0
+	}
 	if s.fileWindowActive() {
 		if index, ok := s.recordIndexForOutputIndex(s.navigation.CursorOutputIndex()); ok {
 			return s.records[index].RawLineNumber
@@ -558,6 +590,9 @@ func (s *loopState) applyFilterEditingText() bool {
 	s.filterRevision++
 	s.counting = s.background
 	s.clearSelectionMode()
+	logNavigation := s.sourceNavigation()
+	signalNavigation := s.navigation
+	s.navigation = logNavigation
 	if s.fileWindowActive() {
 		s.rawLogs = nil
 		s.records = nil
@@ -579,6 +614,10 @@ func (s *loopState) applyFilterEditingText() bool {
 		s.filteredOutputCount = 0
 		s.filteredSourceSize = 0
 		s.resetNavigation()
+	}
+	if s.signalActive() {
+		s.logNavigation, s.navigation = s.navigation, signalNavigation
+		s.rebuildSignalTable()
 	}
 	s.focus = loopFocusLogList
 	s.recordFilterHistory()
@@ -643,6 +682,9 @@ func (s *loopState) clearTransientRuntimeMessage(id int) bool {
 	}
 	s.runtimeMessage = ""
 	s.runtimeMessageTransient = false
+	if s.signalCapNotified {
+		s.runtimeMessage = signalKeyCapMessage
+	}
 	return true
 }
 
@@ -679,19 +721,42 @@ func (s *loopState) resize(width, height int) {
 		return
 	}
 	s.listHeight = listHeight
-	nav, err := usecase.NewNavigationState(usecase.NavigationOptions{
-		OutputCount:       s.outputCount(),
-		ViewportHeight:    s.listHeight,
-		CursorOutputIndex: s.navigation.CursorOutputIndex(),
-		ScrollOffset:      s.navigation.ScrollOffset(),
-		Follow:            s.navigation.Follow(),
-	})
-	if err == nil {
-		s.navigation = nav
+	s.navigation = s.resizedNavigation(s.navigation, s.viewOutputCount())
+	if s.signalActive() {
+		s.logNavigation = s.resizedNavigation(s.logNavigation, s.outputCount())
 	}
 }
 
+func (s *loopState) resizedNavigation(navigation *usecase.NavigationState, outputCount int) *usecase.NavigationState {
+	nav, err := usecase.NewNavigationState(usecase.NavigationOptions{
+		OutputCount:       outputCount,
+		ViewportHeight:    s.listHeight,
+		CursorOutputIndex: navigation.CursorOutputIndex(),
+		ScrollOffset:      navigation.ScrollOffset(),
+		Follow:            navigation.Follow(),
+		DisableFollow:     s.signalActive() && navigation == s.navigation,
+	})
+	if err != nil {
+		return navigation
+	}
+	return nav
+}
+
 func (s *loopState) refreshFromSOT(ctx context.Context) (bool, error) {
+	if !s.signalActive() {
+		return s.refreshLogFromSOT(ctx)
+	}
+	signalNavigation := s.navigation
+	s.navigation = s.logNavigation
+	changed, err := s.refreshLogFromSOT(ctx)
+	s.logNavigation, s.navigation = s.navigation, signalNavigation
+	if err == nil && s.seedPendingSignalTable() {
+		changed = true
+	}
+	return changed, err
+}
+
+func (s *loopState) refreshLogFromSOT(ctx context.Context) (bool, error) {
 	if s.background {
 		return false, nil
 	}
@@ -727,6 +792,7 @@ func (s *loopState) refreshFromSOT(ctx context.Context) (bool, error) {
 		s.bookmarks = usecase.NewBookmarkState()
 		s.totalRawLines = index.totalLines()
 		s.resetNavigation()
+		s.markSignalTableStale()
 	}
 
 	if s.fileWindowActive() {

@@ -54,6 +54,8 @@ const (
 	loopEventShiftEnd
 	loopEventHorizontalLeft
 	loopEventHorizontalRight
+	loopEventSignalInput
+	loopEventSignalFreeze
 )
 
 type loopInput struct {
@@ -61,7 +63,7 @@ type loopInput struct {
 	text  string
 }
 
-func runInteractiveLoop(ctx context.Context, session usecase.InputSession, sourcePath string, logType usecase.LogType, width, height int, keyInput io.Reader, output io.Writer, stream *stdioStream, clipboardWriter port.ClipboardWriter, homeDir string) error {
+func runInteractiveLoop(ctx context.Context, session usecase.InputSession, sourcePath string, logType usecase.LogType, width, height int, keyInput io.Reader, output io.Writer, stream *stdioStream, clipboardWriter port.ClipboardWriter, homeDir, signal string) error {
 	state, err := newLoopState(ctx, session, sourcePath, logType, width, height, unboundedRecordLimit, homeDir)
 	if err != nil {
 		return err
@@ -71,6 +73,7 @@ func runInteractiveLoop(ctx context.Context, session usecase.InputSession, sourc
 		state.readState = tui.ReadStateRead
 		defer stream.cancel()
 	}
+	state.applyStartupSignal(signal)
 	if err := writeFrame(output, state.renderFrame()); err != nil {
 		return err
 	}
@@ -88,8 +91,17 @@ func runInteractiveLoop(ctx context.Context, session usecase.InputSession, sourc
 	}
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
+	signalTicker := time.NewTicker(signalFlushInterval)
+	defer signalTicker.Stop()
 	for {
 		select {
+		case <-signalTicker.C:
+			if state.signalActive() && !state.signalFreeze {
+				state.flushSignal()
+				if err := writeFrame(output, state.renderFrame()); err != nil {
+					return err
+				}
+			}
 		case <-ticker.C:
 			changed, err := state.refreshFromSOT(ctx)
 			if err != nil {
@@ -251,6 +263,8 @@ func (s *loopState) handleInput(ctx context.Context, input loopInput) (bool, boo
 		return s.handleFilterInput(input), false
 	case loopFocusSearchInput:
 		return s.handleSearchInput(input), false
+	case loopFocusSignalInput:
+		return s.handleSignalInput(input), false
 	default:
 		return s.handleLogListInput(ctx, input)
 	}
@@ -357,8 +371,265 @@ func (s *loopState) handleSearchInput(input loopInput) bool {
 	return true
 }
 
+func (s *loopState) handleSignalInput(input loopInput) bool {
+	// j, k, h and l arrive as movement events that carry their text.
+	switch {
+	case input.event == loopEventEnter:
+		if err := s.applySignalSpec(s.signalEditingText); err != nil {
+			s.signalError = err.Error()
+			return true
+		}
+		s.focus = loopFocusLogList
+		s.recordSignalHistory()
+	case input.event == loopEventEsc:
+		s.signalError = ""
+		s.focus = loopFocusLogList
+	case input.event == loopEventHelpToggle:
+		s.openHelp()
+	case input.event == loopEventBackspace:
+		s.signalEditingText, s.signalCursor = deleteRuneBeforeCursor(s.signalEditingText, s.signalCursor)
+		s.signalError = ""
+	case input.text != "":
+		s.signalEditingText, s.signalCursor = insertTextAtCursor(s.signalEditingText, s.signalCursor, input.text)
+		s.signalError = ""
+	case input.event == loopEventDown:
+		s.openSignalHistoryPicker()
+	case input.event == loopEventHorizontalLeft:
+		s.signalCursor = moveTextCursorLeft(s.signalEditingText, s.signalCursor)
+	case input.event == loopEventHorizontalRight:
+		s.signalCursor = moveTextCursorRight(s.signalEditingText, s.signalCursor)
+	default:
+		return false
+	}
+	return true
+}
+
+func (s *loopState) openSignalInput() {
+	s.clearSelectionMode()
+	s.signalEditingText = s.inputHistory.Signal.Last
+	if s.signalActive() {
+		s.signalEditingText = s.signalSpec.Input()
+	}
+	s.signalCursor = runeCount(s.signalEditingText)
+	s.signalError = ""
+	s.focus = loopFocusSignalInput
+}
+
+const (
+	// signalMaxKeys caps the signal rows (design spec 7.6).
+	signalMaxKeys       = 2000
+	signalKeyCapMessage = "signal key limit reached; new keys are ignored"
+)
+
+func (s *loopState) signalActive() bool {
+	return s.signalTable != nil
+}
+
+// applySignalSpec turns signal mode on, or replaces its spec. A parse error
+// leaves the current state unchanged.
+func (s *loopState) applySignalSpec(input string) error {
+	spec, err := usecase.ParseSignalSpec(input, s.session.IgnoreCase)
+	if err != nil {
+		return err
+	}
+	s.clearSelectionMode()
+	if !s.signalActive() {
+		logNavigation, err := usecase.NewNavigationState(usecase.NavigationOptions{
+			OutputCount:       s.outputCount(),
+			ViewportHeight:    s.listHeight,
+			CursorOutputIndex: s.navigation.CursorOutputIndex(),
+			ScrollOffset:      s.navigation.ScrollOffset(),
+		})
+		if err != nil {
+			return err
+		}
+		s.logNavigation = logNavigation
+	}
+	signalNavigation, err := usecase.NewNavigationState(usecase.NavigationOptions{
+		ViewportHeight: s.listHeight,
+		DisableFollow:  true,
+	})
+	if err != nil {
+		return err
+	}
+	s.navigation = signalNavigation
+	s.signalSpec = spec
+	s.signalTable = usecase.NewSignalTable(usecase.SignalTableOptions{Spec: spec, MaxKeys: signalMaxKeys})
+	s.wrapOffset = 0
+	s.pushMode(loopModeSignal)
+	s.rebuildSignalTable()
+	return nil
+}
+
+// applyStartupSignal applies the --signal value. A bad value must not stop the
+// program, so the error goes to the statusbar.
+func (s *loopState) applyStartupSignal(input string) {
+	if input == "" {
+		return
+	}
+	if err := s.applySignalSpec(input); err != nil {
+		s.setPersistentRuntimeMessage(err.Error())
+	}
+}
+
+func (s *loopState) clearSignalMode() {
+	if !s.signalActive() {
+		return
+	}
+	s.clearSignalKeyCapNotice()
+	s.navigation, s.logNavigation = s.logNavigation, nil
+	s.signalTable = nil
+	s.signalSpec = usecase.SignalSpec{}
+	s.signalFreeze = false
+	s.signalRebuildPending = false
+	s.wrapOffset = 0
+	s.removeMode(loopModeSignal)
+}
+
+// markSignalTableStale empties the table until records are loaded again.
+func (s *loopState) markSignalTableStale() {
+	if !s.signalActive() {
+		return
+	}
+	s.signalTable.Reset()
+	s.clearSignalKeyCapNotice()
+	s.signalRebuildPending = true
+}
+
+func (s *loopState) rebuildSignalTable() {
+	s.markSignalTableStale()
+	s.seedPendingSignalTable()
+}
+
+// seedPendingSignalTable fills a stale table from the loaded records and
+// reports whether it did.
+func (s *loopState) seedPendingSignalTable() bool {
+	if !s.signalRebuildPending || len(s.records) == 0 {
+		return false
+	}
+	s.signalRebuildPending = false
+	s.signalTable.BeginScan()
+	for _, record := range s.records {
+		s.signalTable.Apply(record)
+	}
+	s.signalTable.EndScan()
+	s.noteSignalKeyCap()
+	s.navigation.SetOutputCount(s.signalTable.Len())
+	return true
+}
+
+// noteSignalKeyCap reports the key cap once. The table counts every rejected
+// record, so reporting each increase would blink.
+func (s *loopState) noteSignalKeyCap() {
+	if s.signalCapNotified || s.signalTable.RejectedRecords() == 0 {
+		return
+	}
+	s.signalCapNotified = true
+	s.setPersistentRuntimeMessage(signalKeyCapMessage)
+}
+
+func (s *loopState) clearSignalKeyCapNotice() {
+	s.signalCapNotified = false
+	if s.runtimeMessage == signalKeyCapMessage {
+		s.setPersistentRuntimeMessage("")
+	}
+}
+
+func (s *loopState) toggleSignalFreeze() {
+	if s.signalActive() {
+		s.signalFreeze = !s.signalFreeze
+	}
+}
+
+func (s *loopState) flushSignal() {
+	if !s.signalActive() {
+		return
+	}
+	s.noteSignalKeyCap()
+	if s.signalFreeze {
+		return
+	}
+	s.signalTable.Flush()
+	s.navigation.SetOutputCount(s.signalTable.Len())
+}
+
+// signalRecords returns the record of each signal row in row order.
+func (s *loopState) signalRecords() []usecase.OutputLogRecord {
+	if !s.signalActive() {
+		return nil
+	}
+	rows := s.signalTable.Rows()
+	records := make([]usecase.OutputLogRecord, len(rows))
+	for i, row := range rows {
+		records[i] = row.Record
+	}
+	return records
+}
+
+func (s *loopState) signalKeys() int {
+	if !s.signalActive() {
+		return 0
+	}
+	return s.signalTable.Len()
+}
+
+// sourceNavigation returns the log list position, which signal mode sets aside.
+func (s *loopState) sourceNavigation() *usecase.NavigationState {
+	if s.signalActive() {
+		return s.logNavigation
+	}
+	return s.navigation
+}
+
+// viewOutputCount is the number of rows that navigation moves over.
+func (s *loopState) viewOutputCount() int {
+	if s.signalActive() {
+		return s.signalTable.Len()
+	}
+	return s.outputCount()
+}
+
+func (s *loopState) visibleSignalLines() []tui.LogLineModel {
+	if s.listHeight <= 0 {
+		return nil
+	}
+	rows := s.signalTable.Rows()
+	start := min(s.navigation.ScrollOffset(), len(rows))
+	end := min(start+s.listHeight, len(rows))
+
+	logs := make([]tui.LogLineModel, 0, end-start)
+	matcher := usecase.NewSearchMatcher(s.searchText)
+	for index, row := range rows[start:end] {
+		record := row.Record
+		bookmark, _ := s.bookmarks.SlotForRawLine(record.RawLineNumber)
+		// The first range wins an overlap, so search goes before the diff.
+		highlights := append(matcher.HighlightRanges(record.Text), row.Highlights...)
+		logs = append(logs, tui.LogLineModel{
+			RawLineNumber: record.RawLineNumber,
+			Bookmark:      bookmark,
+			Text:          record.Text,
+			Highlights:    usecase.ResolveHighlightRanges(highlights),
+			Selected:      s.selectionKind(record.RawLineNumber),
+			Cursor:        start+index == s.navigation.CursorOutputIndex(),
+			WrapOffset:    s.wrapOffset,
+		})
+	}
+	return logs
+}
+
 func (s *loopState) handleLogListInput(ctx context.Context, input loopInput) (bool, bool) {
+	if s.signalActive() {
+		// Selection and copy assume rows in raw line order.
+		switch input.event {
+		case loopEventSpacePick, loopEventCopy, loopEventShiftUp, loopEventShiftDown, loopEventShiftHome, loopEventShiftEnd:
+			return false, false
+		}
+	}
 	switch input.event {
+	case loopEventSignalInput:
+		s.openSignalInput()
+	case loopEventSignalFreeze:
+		s.toggleSignalFreeze()
 	case loopEventQuit:
 		return false, true
 	case loopEventUp:
@@ -587,6 +858,8 @@ func (s *loopState) popMode() bool {
 		s.selection.Clear()
 	case loopModeSearch:
 		s.clearSearchMode()
+	case loopModeSignal:
+		s.clearSignalMode()
 	default:
 		return false
 	}
@@ -657,6 +930,9 @@ func (s *loopState) moveToSearchMatch(ctx context.Context, direction usecase.Sea
 	if strings.TrimSpace(s.searchText) == "" {
 		return false
 	}
+	if s.signalActive() {
+		return s.navigation.MoveToSearchMatch(s.signalRecords(), usecase.NewSearchMatcher(s.searchText), direction)
+	}
 	if s.background {
 		s.pendingSearch = true
 		s.selection.ClearRange()
@@ -716,6 +992,9 @@ func (s *loopState) moveToSearchMatchOrReportBoundary(ctx context.Context, direc
 }
 
 func (s *loopState) moveToBookmark(slot int) bool {
+	if s.signalActive() {
+		return s.navigation.MoveToBookmark(s.signalRecords(), s.bookmarks, slot)
+	}
 	if !s.recordsWindowActive() {
 		moved := s.navigation.MoveToBookmark(s.records, s.bookmarks, slot)
 		if moved {
@@ -741,11 +1020,12 @@ func (s *loopState) moveToBookmark(slot int) bool {
 
 func (s *loopState) moveToOutputIndex(outputIndex int) bool {
 	nav, err := usecase.NewNavigationState(usecase.NavigationOptions{
-		OutputCount:       s.outputCount(),
+		OutputCount:       s.viewOutputCount(),
 		ViewportHeight:    s.listHeight,
 		CursorOutputIndex: outputIndex,
 		ScrollOffset:      s.navigation.ScrollOffset(),
 		Follow:            false,
+		DisableFollow:     s.signalActive(),
 	})
 	if err != nil {
 		return false
@@ -903,6 +1183,10 @@ func byteLoopInput(b byte) loopInput {
 		return loopInput{event: loopEventSpacePick, text: string(b)}
 	case 'c':
 		return loopInput{event: loopEventCopy, text: string(b)}
+	case 's':
+		return loopInput{event: loopEventSignalInput, text: string(b)}
+	case 'f':
+		return loopInput{event: loopEventSignalFreeze, text: string(b)}
 	case ':':
 		return loopInput{event: loopEventFilterInput, text: string(b)}
 	case '/':
@@ -974,7 +1258,7 @@ func (s *loopState) moveWithinWrappedLine(move usecase.NavigationMove) bool {
 		return false
 	}
 	s.wrapOffset = next
-	nav, _ := usecase.NewNavigationState(usecase.NavigationOptions{OutputCount: s.outputCount(), ViewportHeight: s.listHeight, CursorOutputIndex: s.navigation.CursorOutputIndex(), ScrollOffset: s.navigation.ScrollOffset(), Follow: false})
+	nav, _ := usecase.NewNavigationState(usecase.NavigationOptions{OutputCount: s.viewOutputCount(), ViewportHeight: s.listHeight, CursorOutputIndex: s.navigation.CursorOutputIndex(), ScrollOffset: s.navigation.ScrollOffset(), Follow: false, DisableFollow: s.signalActive()})
 	s.navigation = nav
 	s.selection.ClearRange()
 	s.syncSelectionMode()

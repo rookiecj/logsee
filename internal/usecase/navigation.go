@@ -41,6 +41,7 @@ type NavigationOptions struct {
 	CursorOutputIndex int
 	ScrollOffset      int
 	Follow            bool
+	DisableFollow     bool // keeps follow off for every later move
 }
 
 type NavigationState struct {
@@ -49,6 +50,7 @@ type NavigationState struct {
 	cursorOutputIndex int
 	scrollOffset      int
 	follow            bool
+	followDisabled    bool
 }
 
 func NewNavigationState(options NavigationOptions) (*NavigationState, error) {
@@ -71,6 +73,7 @@ func NewNavigationState(options NavigationOptions) (*NavigationState, error) {
 		cursorOutputIndex: options.CursorOutputIndex,
 		scrollOffset:      options.ScrollOffset,
 		follow:            options.Follow,
+		followDisabled:    options.DisableFollow,
 	}
 	state.normalize()
 	return state, nil
@@ -199,7 +202,7 @@ func (s *NavigationState) moveToLast(enableFollow bool) {
 	}
 	s.cursorOutputIndex = s.lastOutputIndex()
 	s.scrollOffset = s.maxScrollOffset()
-	s.follow = enableFollow
+	s.follow = enableFollow && !s.followDisabled
 }
 
 func (s *NavigationState) afterManualMove() {
@@ -213,6 +216,9 @@ func (s *NavigationState) normalize() {
 		s.scrollOffset = 0
 		s.follow = false
 		return
+	}
+	if s.followDisabled {
+		s.follow = false
 	}
 
 	s.cursorOutputIndex = clamp(s.cursorOutputIndex, 0, s.lastOutputIndex())

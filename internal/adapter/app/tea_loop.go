@@ -16,6 +16,16 @@ import (
 
 const runtimeMessageTTL = 1500 * time.Millisecond
 
+// signalFlushInterval limits how often signal rows change, so that a highlight
+// stays long enough to read.
+const signalFlushInterval = 250 * time.Millisecond
+
+type signalFlushMsg struct{}
+
+func waitSignalFlush() tea.Cmd {
+	return tea.Tick(signalFlushInterval, func(time.Time) tea.Msg { return signalFlushMsg{} })
+}
+
 type streamRefreshMsg struct{}
 type fileRefreshMsg struct{}
 
@@ -44,7 +54,7 @@ type teaLoopModel struct {
 	appliedBytes      int64
 }
 
-func runBubbleTeaLoop(ctx context.Context, session usecase.InputSession, sourcePath string, logType usecase.LogType, width, height int, keyInput io.Reader, output io.Writer, stream *stdioStream, clipboardWriter port.ClipboardWriter, homeDir string) error {
+func runBubbleTeaLoop(ctx context.Context, session usecase.InputSession, sourcePath string, logType usecase.LogType, width, height int, keyInput io.Reader, output io.Writer, stream *stdioStream, clipboardWriter port.ClipboardWriter, homeDir, signal string) error {
 	state, err := newLoopState(ctx, session, sourcePath, logType, width, height, asyncRecordLimit, homeDir)
 	if err != nil {
 		return err
@@ -54,6 +64,7 @@ func runBubbleTeaLoop(ctx context.Context, session usecase.InputSession, sourceP
 		state.readState = tui.ReadStateRead
 		defer stream.cancel()
 	}
+	state.applyStartupSignal(signal)
 
 	jobs := newSourceJobs(ctx, sourcePath)
 	defer jobs.Close()
@@ -85,22 +96,28 @@ func runBubbleTeaLoop(ctx context.Context, session usecase.InputSession, sourceP
 
 func (m teaLoopModel) Init() tea.Cmd {
 	if m.jobs != nil {
-		cmds := []tea.Cmd{waitSourceResult(m.jobs.results), waitFileRefresh()}
+		cmds := []tea.Cmd{waitSourceResult(m.jobs.results), waitFileRefresh(), waitSignalFlush()}
 		if m.stream != nil {
 			cmds = append(cmds, waitStreamRefresh(m.stream.refresh), waitStreamDone(m.stream.done))
 		}
 		return tea.Batch(cmds...)
 	}
 	if m.stream == nil {
-		return waitFileRefresh()
+		return tea.Batch(waitFileRefresh(), waitSignalFlush())
 	}
 	return tea.Batch(
+		waitSignalFlush(),
 		waitStreamRefresh(m.stream.refresh),
 		waitStreamDone(m.stream.done),
 	)
 }
 
 func (m teaLoopModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	// The tick needs no source access, so both refresh paths share it.
+	if _, ok := msg.(signalFlushMsg); ok {
+		m.state.flushSignal()
+		return m, waitSignalFlush()
+	}
 	if m.jobs != nil {
 		return m.updateAsync(msg)
 	}
@@ -336,8 +353,9 @@ func (m *teaLoopModel) submitSource() {
 	if s.pendingCopy || s.pendingSelect {
 		selection = s.selection.Clone()
 	}
+	navigation := s.sourceNavigation()
 	m.jobs.Submit(sourceRequest{SelectionOps: append([]selectionOperation(nil), s.pendingSelectionOps...), IntentRevision: s.intentRevision, AcknowledgedGeneration: m.appliedGeneration, AnchorOutput: s.pendingAnchorOutput, ID: m.requestID, FilterRevision: s.filterRevision, Session: s.session, LogType: s.logType, FilterText: s.filterText,
-		Navigation: usecase.NavigationOptions{OutputCount: s.outputCount(), ViewportHeight: s.listHeight, CursorOutputIndex: s.navigation.CursorOutputIndex(), ScrollOffset: s.navigation.ScrollOffset(), Follow: s.navigation.Follow()},
+		Navigation: usecase.NavigationOptions{OutputCount: s.outputCount(), ViewportHeight: s.listHeight, CursorOutputIndex: navigation.CursorOutputIndex(), ScrollOffset: navigation.ScrollOffset(), Follow: navigation.Follow()},
 		Search:     s.searchText, SearchDirection: s.pendingDirection, SearchRequested: s.pendingSearch, Copy: s.pendingCopy, Select: s.pendingSelect, Anchor: s.pendingAnchor, Selection: selection, Clipboard: s.clipboard})
 }
 func (m teaLoopModel) updateAsync(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -364,6 +382,7 @@ func (m teaLoopModel) updateAsync(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.Replaced || m.appliedGeneration != 0 && msg.Snapshot.Generation != m.appliedGeneration {
 			s.clearSelectionMode()
 			s.bookmarks = usecase.NewBookmarkState()
+			s.markSignalTableStale()
 		}
 		m.appliedGeneration = msg.Snapshot.Generation
 		m.appliedBytes = msg.Snapshot.ByteLimit
@@ -377,8 +396,13 @@ func (m teaLoopModel) updateAsync(msg tea.Msg) (tea.Model, tea.Cmd) {
 		s.logType = msg.LogType
 		s.filter, _ = usecase.CompileFilter(s.filterText, s.filterOptions())
 		if msg.Navigation != nil {
-			s.navigation = msg.Navigation
+			if s.signalActive() {
+				s.logNavigation = msg.Navigation
+			} else {
+				s.navigation = msg.Navigation
+			}
 		}
+		s.seedPendingSignalTable()
 		if msg.Selection != nil {
 			s.selection = msg.Selection
 			s.syncSelectionMode()
