@@ -2,10 +2,11 @@ package usecase
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 )
 
-func TestParseSignalSpecReadsKeyFieldsAndExclusions(t *testing.T) {
+func TestParseSignalSpecReadsKeyFields(t *testing.T) {
 	spec, err := ParseSignalSpec("prop,client_id -time_ns -cookie", false)
 	if err != nil {
 		t.Fatalf("parse: %v", err)
@@ -21,12 +22,27 @@ func TestParseSignalSpecRejectsInvalidInput(t *testing.T) {
 		"-time_ns",              // 첫 토큰이 제외 토큰
 		"prop -prop",            // 키 필드를 제외로도 지정
 		"prop, -time_ns",        // 빈 키 필드
-		"prop,cli ent -time_ns", // 필드 이름에 공백
 		"prop,-time_ns",         // 키 필드가 `-` 로 시작
+		"prop --time_ns",        // 제외 필드 이름이 `-` 로 시작
+		"prop,cli ent -time_ns", // 필드 이름에 공백
 	}
 	for _, input := range cases {
 		if _, err := ParseSignalSpec(input, false); err == nil {
 			t.Fatalf("ParseSignalSpec(%q) = nil error, want error", input)
+		}
+	}
+}
+
+func TestParseSignalSpecErrorsNameTheOffendingText(t *testing.T) {
+	// `prop, -time_ns` 는 `invalid signal key field ""` 를 내기 쉽다. 빈 따옴표는
+	// 사용자에게 아무것도 알려주지 않는다. 사용자의 실수는 콤마 뒤 공백이다.
+	for _, input := range []string{"", "-time_ns", "prop -prop", "prop, -time_ns", "prop,-time_ns", "prop --time_ns", "prop,cli ent -time_ns"} {
+		_, err := ParseSignalSpec(input, false)
+		if err == nil {
+			t.Fatalf("ParseSignalSpec(%q) = nil error, want error", input)
+		}
+		if strings.Contains(err.Error(), `""`) {
+			t.Fatalf("ParseSignalSpec(%q) error %q quotes an empty name; it must name the real problem", input, err)
 		}
 	}
 }
@@ -42,6 +58,21 @@ func TestSignalSpecRowKeyJoinsKeyFieldValues(t *testing.T) {
 	other, _ := spec.RowKey("time_ns=2 prop=0x11500f33 area=0x0 client_id=3")
 	if key != other {
 		t.Fatalf("same key fields gave different keys: %q vs %q", key, other)
+	}
+
+	// 다른 키 값은 다른 행이어야 한다. 이 검사가 없으면 상수를 돌려주는
+	// 구현도 통과한다. 그룹화가 이 기능의 전부이므로 반드시 고정한다.
+	changed, ok := spec.RowKey("time_ns=1 prop=0x11500f34 area=0x0 client_id=3")
+	if !ok {
+		t.Fatal("RowKey ok = false for the second prop, want true")
+	}
+	if changed == key {
+		t.Fatalf("different prop gave the same key %q", key)
+	}
+
+	changedClient, _ := spec.RowKey("time_ns=1 prop=0x11500f33 area=0x0 client_id=4")
+	if changedClient == key {
+		t.Fatalf("different client_id gave the same key %q", key)
 	}
 }
 

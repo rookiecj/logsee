@@ -25,6 +25,9 @@ func ParseSignalSpec(input string, ignoreCase bool) (SignalSpec, error) {
 
 	spec := SignalSpec{input: input, ignoreCase: ignoreCase}
 	for _, field := range strings.Split(tokens[0], ",") {
+		if field == "" {
+			return SignalSpec{}, fmt.Errorf("empty key field in %q: separate key fields with a comma and no spaces", tokens[0])
+		}
 		if !validFilterTag(field) {
 			return SignalSpec{}, fmt.Errorf("invalid signal key field %q", field)
 		}
@@ -36,8 +39,14 @@ func ParseSignalSpec(input string, ignoreCase bool) (SignalSpec, error) {
 
 	for _, token := range tokens[1:] {
 		field, ok := strings.CutPrefix(token, "-")
-		if !ok || !validFilterTag(field) {
-			return SignalSpec{}, fmt.Errorf("invalid signal exclusion %q", token)
+		if !ok {
+			return SignalSpec{}, fmt.Errorf("signal exclusion %q must start with '-' (key fields take commas and no spaces)", token)
+		}
+		if strings.HasPrefix(field, "-") {
+			return SignalSpec{}, fmt.Errorf("excluded field %q cannot start with '-': use a single '-' before the name", field)
+		}
+		if !validFilterTag(field) {
+			return SignalSpec{}, fmt.Errorf("invalid signal exclusion %q: expected -field", token)
 		}
 		if spec.hasField(spec.keyFields, field) {
 			return SignalSpec{}, fmt.Errorf("signal key field %q cannot be excluded", field)
