@@ -205,7 +205,17 @@ func TestSignalTablePairsRepeatedFieldsInOrder(t *testing.T) {
 	}
 }
 
-func TestSignalTableHighlightsLastOnlyUntilNextFlush(t *testing.T) {
+// coveredSignalText returns the text under each highlight of a row, so that a
+// span that moved cannot pass as the same highlight.
+func coveredSignalText(row SignalRow) []string {
+	var covered []string
+	for _, highlight := range row.Highlights {
+		covered = append(covered, row.Record.Text[highlight.Start:highlight.End])
+	}
+	return covered
+}
+
+func TestSignalTableIdleFlushKeepsHighlights(t *testing.T) {
 	table := newTestSignalTable(t, "prop")
 
 	table.Apply(OutputLogRecord{RawLineNumber: 1, Text: "prop=0xA status=0"})
@@ -214,8 +224,59 @@ func TestSignalTableHighlightsLastOnlyUntilNextFlush(t *testing.T) {
 	table.Flush()
 	table.Flush()
 
-	if got := table.Rows()[0].Highlights; len(got) != 0 {
-		t.Fatalf("highlights = %#v, want none after an idle flush", got)
+	if got, want := coveredSignalText(table.Rows()[0]), []string{"1"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("highlighted %#v after an idle flush, want %#v", got, want)
+	}
+}
+
+// A line without a row key and a rejected key give the table nothing to show.
+func TestSignalTableIgnoredRecordsKeepHighlights(t *testing.T) {
+	spec, err := ParseSignalSpec("prop", false)
+	if err != nil {
+		t.Fatalf("parse spec: %v", err)
+	}
+	table := NewSignalTable(SignalTableOptions{Spec: spec, MaxKeys: 1})
+	table.Apply(OutputLogRecord{RawLineNumber: 1, Text: "prop=0xA status=0"})
+	table.Flush()
+	table.Apply(OutputLogRecord{RawLineNumber: 2, Text: "prop=0xA status=1"})
+	table.Flush()
+
+	table.Apply(OutputLogRecord{RawLineNumber: 3, Text: "layer=vhal status=2"})
+	table.Apply(OutputLogRecord{RawLineNumber: 4, Text: "prop=0xB status=3"})
+	table.Flush()
+
+	if got, want := coveredSignalText(table.Rows()[0]), []string{"1"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("highlighted %#v, want %#v", got, want)
+	}
+}
+
+// A highlight lasts until the next flush that has something new to show.
+func TestSignalTableFlushWithArrivalClearsOlderHighlights(t *testing.T) {
+	table := newTestSignalTable(t, "prop")
+	table.Apply(OutputLogRecord{RawLineNumber: 1, Text: "prop=0xA status=0"})
+	table.Flush()
+	table.Apply(OutputLogRecord{RawLineNumber: 2, Text: "prop=0xA status=1"})
+	table.Flush()
+
+	table.Apply(OutputLogRecord{RawLineNumber: 3, Text: "prop=0xB status=0"})
+	table.Flush()
+
+	rows := table.Rows()
+	if len(rows) != 2 || len(rows[0].Highlights) != 0 {
+		t.Fatalf("rows = %#v, want 2 rows and no highlight left on the first", rows)
+	}
+}
+
+func TestSignalTableEndScanWithoutArrivalsShowsExistingRows(t *testing.T) {
+	table := newTestSignalTable(t, "prop")
+	table.Apply(OutputLogRecord{RawLineNumber: 1, Text: "prop=0xA status=0"})
+	table.Flush()
+
+	table.BeginScan()
+	table.EndScan()
+
+	if got := table.Len(); got != 1 {
+		t.Fatalf("Len() = %d, want the existing row back after the scan", got)
 	}
 }
 

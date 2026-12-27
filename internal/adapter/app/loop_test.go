@@ -2508,3 +2508,15 @@ func TestRunBubbleTeaWithSignalOptionStartsInSignalMode(t *testing.T) {
 		t.Fatalf("output %q, want the signal statusbar field", output)
 	}
 }
+
+func TestLoopSignalEntryHighlightsSurviveIdleTicks(t *testing.T) {
+	state := newPlainLoopState(t, []string{"prop=0xA status=0", "prop=0xA status=1"})
+	state.applyStartupSignal("prop")
+
+	state.flushSignal()
+	state.flushSignal()
+
+	if got := highlightedTexts(state.visibleLogLines()[0], usecase.SignalDiffColor); !reflect.DeepEqual(got, []string{"1"}) {
+		t.Fatalf("diff highlights = %q after idle ticks, want the entry change", got)
+	}
+}

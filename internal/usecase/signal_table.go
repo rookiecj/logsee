@@ -30,6 +30,7 @@ type SignalTable struct {
 	index    map[string]int // key to position in entries
 	flushed  int            // leading entries that have been flushed
 	scanning bool
+	pending  bool // a record arrived since the last flush
 	rejected int
 }
 
@@ -59,6 +60,7 @@ func (t *SignalTable) Apply(record OutputLogRecord) {
 			entry.hasBaseline = true
 		}
 		entry.latest = record
+		t.pending = true
 		return
 	}
 	if len(t.entries) >= t.options.MaxKeys {
@@ -67,14 +69,17 @@ func (t *SignalTable) Apply(record OutputLogRecord) {
 	}
 	t.index[key] = len(t.entries)
 	t.entries = append(t.entries, signalEntry{row: SignalRow{Key: key}, latest: record})
+	t.pending = true
 }
 
 // Flush publishes the latest record of each key and highlights the values that
-// differ from the baseline. It does nothing during a scan.
+// differ from the baseline. It does nothing during a scan, or when no record
+// arrived since the last flush, so highlights stay until there is news.
 func (t *SignalTable) Flush() {
-	if t.scanning {
+	if t.scanning || !t.pending {
 		return
 	}
+	t.pending = false
 	for i := range t.entries {
 		entry := &t.entries[i]
 		entry.row.Highlights = nil
@@ -102,6 +107,7 @@ func (t *SignalTable) EndScan() {
 		return
 	}
 	t.scanning = false
+	t.pending = true // BeginScan hid the rows, so publish even without arrivals
 	t.Flush()
 }
 
@@ -133,6 +139,7 @@ func (t *SignalTable) Reset() {
 	t.index = map[string]int{}
 	t.flushed = 0
 	t.scanning = false
+	t.pending = false
 	t.rejected = 0
 }
 
