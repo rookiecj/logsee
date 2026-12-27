@@ -2053,6 +2053,16 @@ func (w *frameSignalWriter) Write(p []byte) (int, error) {
 }
 func (w *frameSignalWriter) WriteString(text string) (int, error) { return w.Write([]byte(text)) }
 
+func TestSignalStatusbarListsKeyFieldsWithoutExclusions(t *testing.T) {
+	state := newSignalLoopState(t, []string{"prop=0xA client_id=7 time_ns=1 cookie=2"}, "prop,client_id -time_ns -cookie")
+
+	text := tui.FrameText(state.renderFrame())
+
+	if want := "signal:prop,client_id | keys:1"; !strings.Contains(text, want) {
+		t.Fatalf("frame %q must contain %q", text, want)
+	}
+}
+
 func newSignalLoopState(t *testing.T, lines []string, spec string) *loopState {
 	t.Helper()
 	state := newPlainLoopState(t, lines)

@@ -459,7 +459,7 @@ func (s *loopState) renderFrame() tui.Frame {
 			LogType:       s.logType,
 			Follow:        s.navigation.Follow(),
 			Wrap:          s.wrap,
-			SignalSpec:    s.signalSpec.Input(),
+			SignalSpec:    strings.Join(s.signalSpec.KeyFields(), ","),
 			SignalKeys:    s.signalKeys(),
 			SignalFreeze:  s.signalFreeze,
 			OutputPath:    s.session.OutPath,
