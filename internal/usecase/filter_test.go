@@ -3,6 +3,7 @@ package usecase
 import (
 	"reflect"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestTokenizeFilterSupportsQuotesAndTagValueMerge(t *testing.T) {
@@ -213,4 +214,83 @@ func mustCompileFilter(t *testing.T, input string, options FilterOptions) Compil
 		t.Fatalf("compile filter %q: %v", input, err)
 	}
 	return filter
+}
+
+func TestExtractKVPairsReturnsByteOffsets(t *testing.T) {
+	line := "layer=vhal status=0 prop=0x11500f33"
+	pairs := ExtractKVPairs(line)
+
+	want := []KVPair{
+		{Key: "layer", Value: "vhal", ValueStart: 6, ValueEnd: 10},
+		{Key: "status", Value: "0", ValueStart: 18, ValueEnd: 19},
+		{Key: "prop", Value: "0x11500f33", ValueStart: 25, ValueEnd: 35},
+	}
+	if !reflect.DeepEqual(pairs, want) {
+		t.Fatalf("pairs = %#v, want %#v", pairs, want)
+	}
+	for _, pair := range pairs {
+		if got := line[pair.ValueStart:pair.ValueEnd]; got != pair.Value {
+			t.Fatalf("slice %q != value %q", got, pair.Value)
+		}
+	}
+}
+
+func TestExtractKVPairsDropsOuterPairContainingInnerPair(t *testing.T) {
+	pairs := ExtractKVPairs("aux=6 summary: original_event=vhal.get.requested additional_count=6")
+
+	var keys []string
+	for _, pair := range pairs {
+		keys = append(keys, pair.Key)
+	}
+	want := []string{"aux", "original_event", "additional_count"}
+	if !reflect.DeepEqual(keys, want) {
+		t.Fatalf("keys = %#v, want %#v", keys, want)
+	}
+}
+
+func TestExtractKVPairsKeepsMultibyteValueBoundaries(t *testing.T) {
+	line := "name=한글값 next=1"
+	pairs := ExtractKVPairs(line)
+
+	if len(pairs) != 2 {
+		t.Fatalf("len(pairs) = %d, want 2", len(pairs))
+	}
+	if pairs[0].Value != "한글값" {
+		t.Fatalf("value = %q, want %q", pairs[0].Value, "한글값")
+	}
+	if got := line[pairs[0].ValueStart:pairs[0].ValueEnd]; got != "한글값" {
+		t.Fatalf("slice %q != %q", got, "한글값")
+	}
+	if !utf8.ValidString(line[pairs[0].ValueStart:pairs[0].ValueEnd]) {
+		t.Fatal("value slice is not valid UTF-8")
+	}
+}
+
+func TestExtractKVPairsKeepsEmptyValueWithZeroWidthSpan(t *testing.T) {
+	// 값이 비려면 구분자 바로 뒤가 값 종료 문자여야 한다. 콤마가 그렇다.
+	pairs := ExtractKVPairs("area=, client_id=3")
+
+	if len(pairs) != 2 {
+		t.Fatalf("len(pairs) = %d, want 2", len(pairs))
+	}
+	if pairs[0].Key != "area" || pairs[0].Value != "" {
+		t.Fatalf("pair[0] = %#v, want area with empty value", pairs[0])
+	}
+	if pairs[0].ValueStart != pairs[0].ValueEnd {
+		t.Fatalf("empty value span = [%d,%d), want zero width", pairs[0].ValueStart, pairs[0].ValueEnd)
+	}
+}
+
+func TestExtractKVPairsSkipsWhitespaceAfterSeparatorSoBareKeySwallowsNextToken(t *testing.T) {
+	// PRD §8.2.6: 구분자 뒤 공백/탭을 건너뛴 지점부터 값이 시작한다.
+	// 그래서 `area=` 다음 토큰이 area 의 값이 되고, 그 값이 또 KV 라서
+	// area 는 바깥 쌍으로 제거된다. 직관과 다르지만 필터와 같은 규칙이다.
+	pairs := ExtractKVPairs("area= client_id=3")
+
+	if len(pairs) != 1 {
+		t.Fatalf("pairs = %#v, want exactly 1", pairs)
+	}
+	if pairs[0].Key != "client_id" || pairs[0].Value != "3" {
+		t.Fatalf("pair = %#v, want client_id=3", pairs[0])
+	}
 }

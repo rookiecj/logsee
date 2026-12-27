@@ -382,29 +382,93 @@ func extractKVValues(line, key string, ignoreCase bool) []string {
 		if candidate != key && !(ignoreCase && strings.EqualFold(candidate, key)) {
 			continue
 		}
-		sep := offset
-		for sep < len(line) && isFilterSpace(line[sep]) {
-			sep++
-		}
-		if sep >= len(line) || (line[sep] != '=' && line[sep] != ':') {
+		valueStart, valueEnd, ok := scanKVValue(line, offset)
+		if !ok {
 			continue
-		}
-		valueStart := sep + 1
-		for valueStart < len(line) && isFilterSpace(line[valueStart]) {
-			valueStart++
-		}
-		valueEnd := valueStart
-		for valueEnd < len(line) {
-			r, n = utf8.DecodeRuneInString(line[valueEnd:])
-			if r == ',' || unicode.IsSpace(r) {
-				break
-			}
-			valueEnd += n
 		}
 		values = append(values, line[valueStart:valueEnd])
 		offset = valueEnd
 	}
 	return values
+}
+
+// KVPair is one key=value or key:value occurrence within a line.
+type KVPair struct {
+	Key        string
+	Value      string
+	ValueStart int // byte offset into the line
+	ValueEnd   int
+}
+
+// ExtractKVPairs returns every KV pair in line, left to right. A pair whose
+// value contains another pair is dropped in favor of the inner one.
+func ExtractKVPairs(line string) []KVPair {
+	var pairs []KVPair
+	for offset := 0; offset < len(line); {
+		r, n := utf8.DecodeRuneInString(line[offset:])
+		if !isFilterIdentifierRune(r) {
+			offset += n
+			continue
+		}
+		start := offset
+		for offset < len(line) {
+			r, n = utf8.DecodeRuneInString(line[offset:])
+			if !isFilterIdentifierRune(r) {
+				break
+			}
+			offset += n
+		}
+		// Resume after the identifier, not the value, to find nested pairs.
+		valueStart, valueEnd, ok := scanKVValue(line, offset)
+		if !ok {
+			continue
+		}
+		pairs = append(pairs, KVPair{
+			Key:        line[start:offset],
+			Value:      line[valueStart:valueEnd],
+			ValueStart: valueStart,
+			ValueEnd:   valueEnd,
+		})
+	}
+	return dropContainingKVPairs(pairs)
+}
+
+// dropContainingKVPairs removes pairs whose value span holds another pair's
+// value span. Value starts strictly increase, so checking the next pair is enough.
+func dropContainingKVPairs(pairs []KVPair) []KVPair {
+	kept := pairs[:0]
+	for i, pair := range pairs {
+		if i+1 < len(pairs) && pairs[i+1].ValueEnd <= pair.ValueEnd {
+			continue
+		}
+		kept = append(kept, pair)
+	}
+	return kept
+}
+
+// scanKVValue reads the separator and value that follow a key ending at keyEnd
+// and returns the value's byte span. ok is false when no separator follows.
+func scanKVValue(line string, keyEnd int) (valueStart, valueEnd int, ok bool) {
+	sep := keyEnd
+	for sep < len(line) && isFilterSpace(line[sep]) {
+		sep++
+	}
+	if sep >= len(line) || (line[sep] != '=' && line[sep] != ':') {
+		return 0, 0, false
+	}
+	valueStart = sep + 1
+	for valueStart < len(line) && isFilterSpace(line[valueStart]) {
+		valueStart++
+	}
+	valueEnd = valueStart
+	for valueEnd < len(line) {
+		r, n := utf8.DecodeRuneInString(line[valueEnd:])
+		if r == ',' || unicode.IsSpace(r) {
+			break
+		}
+		valueEnd += n
+	}
+	return valueStart, valueEnd, true
 }
 
 func isFilterIdentifierRune(r rune) bool {
