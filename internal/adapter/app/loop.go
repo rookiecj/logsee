@@ -554,9 +554,81 @@ func (s *loopState) clearSignalKeyCapNotice() {
 }
 
 func (s *loopState) toggleSignalFreeze() {
-	if s.signalActive() {
-		s.signalFreeze = !s.signalFreeze
+	if !s.signalActive() {
+		return
 	}
+	s.signalFreeze = !s.signalFreeze
+	// Moving rows drop what a selection points at.
+	if !s.signalFreeze {
+		s.clearSelectionMode()
+	}
+}
+
+const signalSelectionFrozenOnlyMessage = "press f to freeze before select or copy"
+
+// signalSelectable reports whether rows stand still, and tells the user if not.
+func (s *loopState) signalSelectable() bool {
+	if !s.signalFreeze {
+		s.setTransientRuntimeMessage(signalSelectionFrozenOnlyMessage)
+	}
+	return s.signalFreeze
+}
+
+// toggleSignalSelection picks or unpicks the cursor row.
+func (s *loopState) toggleSignalSelection() bool {
+	if !s.signalSelectable() || s.cursorRawLine() < 1 {
+		return false
+	}
+	s.selection.TogglePicked(s.cursorRawLine())
+	s.syncSelectionMode()
+	return true
+}
+
+// extendSignalSelection moves the cursor and picks the rows it passes. Picks
+// add up, so repeated steps cover every row from where the range started. It
+// sets no raw line range, which would mark rows outside those.
+func (s *loopState) extendSignalSelection(move usecase.NavigationMove) {
+	if !s.signalSelectable() {
+		return
+	}
+	before := s.navigation.CursorOutputIndex()
+	s.navigation.Move(move)
+	after := s.navigation.CursorOutputIndex()
+	if before != after {
+		s.wrapOffset = 0
+	}
+	s.selection.PickRowRange(s.signalRecords(), before, after)
+	s.syncSelectionMode()
+}
+
+func (s *loopState) copySignalSelection(ctx context.Context) {
+	if !s.signalSelectable() {
+		return
+	}
+	result := usecase.CopySelectedRows(ctx, s.clipboard, s.signalRecords(), s.selection, s.cursorRawLine())
+	s.setTransientRuntimeMessage(result.Message)
+}
+
+// handleSignalSelectionInput handles the selection and copy keys of signal mode
+// and reports whether input was one of them.
+func (s *loopState) handleSignalSelectionInput(ctx context.Context, input loopInput) bool {
+	switch input.event {
+	case loopEventShiftUp:
+		s.extendSignalSelection(usecase.NavigationMoveUp)
+	case loopEventShiftDown:
+		s.extendSignalSelection(usecase.NavigationMoveDown)
+	case loopEventShiftHome:
+		s.extendSignalSelection(usecase.NavigationMoveHome)
+	case loopEventShiftEnd:
+		s.extendSignalSelection(usecase.NavigationMoveEnd)
+	case loopEventSpacePick:
+		s.toggleSignalSelection()
+	case loopEventCopy:
+		s.copySignalSelection(ctx)
+	default:
+		return false
+	}
+	return true
 }
 
 func (s *loopState) flushSignal() {
@@ -636,12 +708,9 @@ func (s *loopState) visibleSignalLines() []tui.LogLineModel {
 }
 
 func (s *loopState) handleLogListInput(ctx context.Context, input loopInput) (bool, bool) {
-	if s.signalActive() {
-		// Selection and copy assume rows in raw line order.
-		switch input.event {
-		case loopEventSpacePick, loopEventCopy, loopEventShiftUp, loopEventShiftDown, loopEventShiftHome, loopEventShiftEnd:
-			return false, false
-		}
+	// The log list paths below assume rows in raw line order.
+	if s.signalActive() && s.handleSignalSelectionInput(ctx, input) {
+		return true, false
 	}
 	switch input.event {
 	case loopEventSignalInput:

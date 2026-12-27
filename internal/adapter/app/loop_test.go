@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -2605,5 +2606,181 @@ func TestInteractiveLoopSchedulesSignalFlushTick(t *testing.T) {
 	}
 	if got < 3 {
 		t.Fatalf("frames = %d without any key, want the flush tick to redraw", got)
+	}
+}
+
+func TestLoopSignalModeIgnoresSelectionKeysWhileNotFrozen(t *testing.T) {
+	state := newSignalLoopState(t, []string{"prop=0xA status=0", "prop=0xB status=0"}, "prop")
+
+	if state.toggleSignalSelection() {
+		t.Fatal("toggleSignalSelection() = true while not frozen, want false")
+	}
+
+	if got := state.selection.PickedCount(); got != 0 {
+		t.Fatalf("PickedCount() = %d, want 0 while not frozen", got)
+	}
+	// 요구는 "무시하고 알린다" 두 가지다. 선택이 안 됐는지만 보면 아무것도 안 하는
+	// 구현이 통과한다. 문구는 고정하지 않는다 — 비어 있지 않기만 하면 된다.
+	if state.runtimeMessage == "" {
+		t.Fatal("ignoring a selection key while not frozen must tell the user why")
+	}
+}
+
+func TestLoopSignalModeAllowsSelectionWhileFrozen(t *testing.T) {
+	state := newSignalLoopState(t, []string{"prop=0xA status=0", "prop=0xB status=0"}, "prop")
+	state.toggleSignalFreeze()
+
+	state.toggleSignalSelection()
+
+	if got := state.selection.PickedCount(); got != 1 {
+		t.Fatalf("PickedCount() = %d, want 1 while frozen", got)
+	}
+}
+
+func TestLoopSignalModeCopiesRowsInRowOrderNotRawLineOrder(t *testing.T) {
+	// 행 순서는 키의 첫 도착 순서다. raw line number 오름차순이 아니다.
+	state := newSignalLoopState(t, []string{
+		"prop=0xA status=0", // raw 1 -> row 0
+		"prop=0xB status=0", // raw 2 -> row 1
+		"prop=0xA status=1", // raw 3 -> row 0 의 최신
+	}, "prop")
+	state.toggleSignalFreeze()
+	rows := state.signalRecords()
+	state.selection.PickRowRange(rows, 0, 1)
+
+	result := usecase.BuildRowCopyText(rows, state.selection, 0)
+
+	if result.LineCount != 2 {
+		t.Fatalf("LineCount = %d, want 2", result.LineCount)
+	}
+	wantFirst := "prop=0xA status=1" // row 0, raw 3
+	if !strings.HasPrefix(result.Text, wantFirst) {
+		t.Fatalf("copy began with %q, want row order starting %q", result.Text, wantFirst)
+	}
+}
+
+func TestLoopSignalModeClearsSelectionWhenFreezeTurnsOff(t *testing.T) {
+	state := newSignalLoopState(t, []string{"prop=0xA status=0"}, "prop")
+	state.toggleSignalFreeze()
+	state.toggleSignalSelection()
+	if !state.selection.HasSelection() {
+		t.Fatal("precondition: a row must be selected before freeze turns off")
+	}
+
+	state.toggleSignalFreeze()
+
+	if state.selection.HasSelection() {
+		t.Fatal("turning freeze off must clear the selection")
+	}
+}
+
+// Rows in row order carry raw lines 4, 2, 3, so an index range and a raw line
+// range pick different rows.
+func newFrozenSignalState(t *testing.T) (*loopState, *captureSignalClipboard) {
+	t.Helper()
+	state := newSignalLoopState(t, []string{"prop=0xA v=0", "prop=0xB v=0", "prop=0xC v=0", "prop=0xA v=1"}, "prop")
+	clipboard := &captureSignalClipboard{}
+	state.clipboard = clipboard
+	typeLoopKeys(state, "f")
+	return state, clipboard
+}
+
+type captureSignalClipboard struct{ text string }
+
+func (c *captureSignalClipboard) WriteText(_ context.Context, text string) error {
+	c.text = text
+	return nil
+}
+
+func signalSelectionKinds(state *loopState) []tui.SelectionKind {
+	var kinds []tui.SelectionKind
+	for _, line := range state.visibleSignalLines() {
+		kinds = append(kinds, line.Selected)
+	}
+	return kinds
+}
+
+func TestLoopSignalModeShiftSelectsRowsByIndexAndCopies(t *testing.T) {
+	state, clipboard := newFrozenSignalState(t)
+
+	state.handleInput(context.Background(), eventLoopInput(loopEventShiftDown))
+
+	want := []tui.SelectionKind{tui.SelectionKindPicked, tui.SelectionKindPicked, tui.SelectionKindNone}
+	if got := signalSelectionKinds(state); !slices.Equal(got, want) {
+		t.Fatalf("selection kinds = %q, want %q", got, want)
+	}
+	typeLoopKeys(state, "c")
+	if wantText := "prop=0xA v=1\nprop=0xB v=0"; clipboard.text != wantText {
+		t.Fatalf("clipboard = %q, want %q", clipboard.text, wantText)
+	}
+	if state.runtimeMessage != "2 lines copied" {
+		t.Fatalf("message = %q, want copy result", state.runtimeMessage)
+	}
+}
+
+func TestLoopSignalModeShiftEndAndHomeSelectRowRanges(t *testing.T) {
+	state, _ := newFrozenSignalState(t)
+	state.handleInput(context.Background(), eventLoopInput(loopEventShiftEnd))
+	if got := state.selection.PickedCount(); got != 3 {
+		t.Fatalf("PickedCount() after Shift+End = %d, want 3", got)
+	}
+
+	state, _ = newFrozenSignalState(t)
+	state.handleInput(context.Background(), eventLoopInput(loopEventEnd))
+	state.handleInput(context.Background(), eventLoopInput(loopEventShiftHome))
+	if got := state.selection.PickedCount(); got != 3 {
+		t.Fatalf("PickedCount() after Shift+Home = %d, want 3", got)
+	}
+}
+
+func TestLoopSignalModeShiftRangeAccumulatesUntilCleared(t *testing.T) {
+	state, _ := newFrozenSignalState(t)
+	ctx := context.Background()
+
+	// Extending twice keeps the first rows.
+	state.handleInput(ctx, eventLoopInput(loopEventShiftDown))
+	state.handleInput(ctx, eventLoopInput(loopEventShiftDown))
+	if got := state.selection.PickedCount(); got != 3 {
+		t.Fatalf("PickedCount() = %d, want 3", got)
+	}
+
+	// After Esc clears the selection, the next range starts at the cursor.
+	state, _ = newFrozenSignalState(t)
+	state.handleInput(ctx, eventLoopInput(loopEventShiftDown))
+	state.handleInput(ctx, eventLoopInput(loopEventEsc))
+	state.handleInput(ctx, eventLoopInput(loopEventShiftDown))
+	want := []tui.SelectionKind{tui.SelectionKindNone, tui.SelectionKindPicked, tui.SelectionKindPicked}
+	if got := signalSelectionKinds(state); !slices.Equal(got, want) {
+		t.Fatalf("selection kinds = %q, want %q", got, want)
+	}
+}
+
+func TestLoopSignalModeCopyKeepsBackgroundSourceJobOut(t *testing.T) {
+	state, clipboard := newFrozenSignalState(t)
+	state.background = true
+
+	typeLoopKeys(state, " c")
+	state.handleInput(context.Background(), eventLoopInput(loopEventShiftDown))
+
+	if clipboard.text != "prop=0xA v=1" {
+		t.Fatalf("clipboard = %q, want the picked row", clipboard.text)
+	}
+	if state.pendingCopy || state.pendingSelect || len(state.pendingSelectionOps) != 0 {
+		t.Fatal("signal selection must not queue work for the source job")
+	}
+}
+
+func TestLoopSignalModeSelectionKeysReportWhileNotFrozen(t *testing.T) {
+	for _, event := range []loopEvent{loopEventSpacePick, loopEventCopy, loopEventShiftUp, loopEventShiftDown, loopEventShiftHome, loopEventShiftEnd} {
+		state := newSignalLoopState(t, []string{"prop=0xA v=1", "prop=0xB v=1"}, "prop")
+
+		redraw, _ := state.handleInput(context.Background(), eventLoopInput(event))
+
+		if !redraw || state.runtimeMessage == "" || !state.runtimeMessageTransient {
+			t.Fatalf("event %d: redraw = %v, message = %q; want a visible transient notice", event, redraw, state.runtimeMessage)
+		}
+		if state.navigation.CursorOutputIndex() != 0 {
+			t.Fatalf("event %d moved the cursor while not frozen", event)
+		}
 	}
 }

@@ -3,6 +3,7 @@ package usecase
 import (
 	"context"
 	"reflect"
+	"slices"
 	"testing"
 )
 
@@ -468,4 +469,72 @@ type fakeClipboardWriter struct {
 func (w *fakeClipboardWriter) WriteText(_ context.Context, text string) error {
 	w.text = text
 	return nil
+}
+
+func TestPickRowRangeSelectsOnlyRowsBetweenIndices(t *testing.T) {
+	// 102 는 raw line 구간 [100,105] 안에 있지만 행 인덱스 구간 0..1 밖이다.
+	// raw line 구간으로 계산하는 구현이면 이 테스트가 깨진다.
+	rows := []OutputLogRecord{
+		{RawLineNumber: 100, Text: "a"},
+		{RawLineNumber: 105, Text: "b"},
+		{RawLineNumber: 102, Text: "c"},
+	}
+	selection := NewSelectionState()
+	selection.PickRowRange(rows, 0, 1)
+
+	if !selection.IsPicked(100) || !selection.IsPicked(105) {
+		t.Fatal("rows 0..1 must be picked")
+	}
+	if selection.IsPicked(102) {
+		t.Fatal("row 2 is outside the index range and must not be picked")
+	}
+}
+
+func TestPickRowRangeDoesNotFillGapsBetweenRawLineNumbers(t *testing.T) {
+	rows := []OutputLogRecord{
+		{RawLineNumber: 1, Text: "a"},
+		{RawLineNumber: 1000000, Text: "b"},
+	}
+	selection := NewSelectionState()
+	selection.PickRowRange(rows, 0, 1)
+
+	if got := len(selection.PickedLines()); got != 2 {
+		t.Fatalf("picked = %d, want exactly 2", got)
+	}
+}
+
+func TestPickRowRangeAcceptsReversedAndOutOfBoundsIndices(t *testing.T) {
+	rows := []OutputLogRecord{{RawLineNumber: 7}, {RawLineNumber: 3}, {RawLineNumber: 5}}
+	selection := NewSelectionState()
+	selection.PickRowRange(rows, 9, 1)
+
+	if got := selection.PickedLines(); !slices.Equal(got, []int{3, 5}) {
+		t.Fatalf("picked = %v, want [3 5]", got)
+	}
+}
+
+func TestBuildRowCopyTextTreatsRangeAsRowIndices(t *testing.T) {
+	rows := []OutputLogRecord{
+		{RawLineNumber: 100, Text: "a"},
+		{RawLineNumber: 105, Text: "b"},
+		{RawLineNumber: 102, Text: "c"},
+	}
+	selection := NewSelectionState()
+	selection.StartOrUpdateRange(105, 100)
+
+	result := BuildRowCopyText(rows, selection, 102)
+
+	if result.Text != "a\nb" || result.LineCount != 2 {
+		t.Fatalf("result = %q (%d), want %q (2)", result.Text, result.LineCount, "a\nb")
+	}
+}
+
+func TestBuildRowCopyTextFallsBackToCursorRow(t *testing.T) {
+	rows := []OutputLogRecord{{RawLineNumber: 9, Text: "a"}, {RawLineNumber: 2, Text: "b"}}
+
+	result := BuildRowCopyText(rows, NewSelectionState(), 2)
+
+	if result.Text != "b" || result.LineCount != 1 {
+		t.Fatalf("result = %q (%d), want %q (1)", result.Text, result.LineCount, "b")
+	}
 }

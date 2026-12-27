@@ -3,6 +3,7 @@ package usecase
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -156,6 +157,21 @@ func (s *SelectionState) PickRecordRange(records []OutputLogRecord, startRawLine
 	}
 }
 
+// PickRowRange picks the rows from one row index to another. Use it where rows
+// are not in raw line order: it takes no raw line number between two rows.
+func (s *SelectionState) PickRowRange(rows []OutputLogRecord, startRowIndex, endRowIndex int) {
+	if s == nil {
+		return
+	}
+	if s.picked == nil {
+		s.picked = map[int]struct{}{}
+	}
+	start, end := min(startRowIndex, endRowIndex), max(startRowIndex, endRowIndex)
+	for i := max(start, 0); i <= end && i < len(rows); i++ {
+		s.picked[rows[i].RawLineNumber] = struct{}{}
+	}
+}
+
 func (s *SelectionState) PickCursorOrRange(cursorRawLineNumber int) bool {
 	if rawRange, ok := s.Range(); ok {
 		s.PickRawLineRange(rawRange.Start, rawRange.End)
@@ -234,8 +250,46 @@ func BuildCopyText(records []OutputLogRecord, selection *SelectionState, cursorR
 	}
 }
 
+// BuildRowCopyText is BuildCopyText for rows that are not in raw line order. It
+// keeps the order of rows and reads a range as the rows between its two ends.
+func BuildRowCopyText(rows []OutputLogRecord, selection *SelectionState, cursorRawLineNumber int) CopyTextResult {
+	selected := selection.Clone()
+	if rawRange, ok := selected.Range(); ok {
+		start := slices.IndexFunc(rows, func(row OutputLogRecord) bool { return row.RawLineNumber == rawRange.Start })
+		end := slices.IndexFunc(rows, func(row OutputLogRecord) bool { return row.RawLineNumber == rawRange.End })
+		if start >= 0 && end >= 0 {
+			selected.PickRowRange(rows, start, end)
+		}
+		selected.ClearRange()
+	}
+	if !selected.HasSelection() {
+		selected.TogglePicked(cursorRawLineNumber)
+	}
+
+	var lines []string
+	for _, row := range rows {
+		if selected.IsPicked(row.RawLineNumber) {
+			lines = append(lines, row.Text)
+		}
+	}
+	count := len(lines)
+	return CopyTextResult{
+		Text:      strings.Join(lines, "\n"),
+		LineCount: count,
+		Message:   copyResultMessage(count),
+	}
+}
+
+// CopySelectedRows writes the text of BuildRowCopyText to the clipboard.
+func CopySelectedRows(ctx context.Context, clipboard port.ClipboardWriter, rows []OutputLogRecord, selection *SelectionState, cursorRawLineNumber int) CopyTextResult {
+	return writeCopyResult(ctx, clipboard, BuildRowCopyText(rows, selection, cursorRawLineNumber))
+}
+
 func CopySelectedLines(ctx context.Context, clipboard port.ClipboardWriter, records []OutputLogRecord, selection *SelectionState, cursorRawLineNumber int) CopyTextResult {
-	result := BuildCopyText(records, selection, cursorRawLineNumber)
+	return writeCopyResult(ctx, clipboard, BuildCopyText(records, selection, cursorRawLineNumber))
+}
+
+func writeCopyResult(ctx context.Context, clipboard port.ClipboardWriter, result CopyTextResult) CopyTextResult {
 	if result.LineCount == 0 {
 		return result
 	}
