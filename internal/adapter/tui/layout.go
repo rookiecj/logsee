@@ -556,7 +556,7 @@ func BuildStatusbar(model StatusModel, width int) string {
 		return line
 	}
 
-	for _, key := range []string{"bm", "sel", "msg", "out", "signal", "keys", "freeze"} {
+	for _, key := range []string{"bm", "sel", "out", "signal", "keys", "msg", "freeze"} {
 		fields = omitStatusField(fields, key)
 		fields = abbreviatePathFields(fields, width)
 		if line := joinStatusFields(fields); fits(line, width) {

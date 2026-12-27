@@ -535,11 +535,11 @@ func TestStatusbarAbbreviatesPathsAndOmitsAuxiliaryFieldsUnderWidthPressure(t *t
 	status.PickedCount = 7
 	status.Message = "3 lines copied"
 
-	got := BuildStatusbar(status, 96)
-	if len(got) > 96 {
-		t.Fatalf("statusbar width = %d, want <= 96: %q", len(got), got)
+	got := BuildStatusbar(status, 100)
+	if len(got) > 100 {
+		t.Fatalf("statusbar width = %d, want <= 100: %q", len(got), got)
 	}
-	for _, required := range []string{"lines:120/9834", "in:stdio:read", "type:adb", "follow:on", "wrap:off"} {
+	for _, required := range []string{"lines:120/9834", "in:stdio:read", "type:adb", "follow:on", "wrap:off", "msg:3 lines copied"} {
 		if !strings.Contains(got, required) {
 			t.Fatalf("statusbar %q does not preserve required field %q", got, required)
 		}
@@ -1028,7 +1028,9 @@ func TestBuildStatusbarShowsFollowDashInSignalMode(t *testing.T) {
 	}
 }
 
-func TestBuildStatusbarDropsSignalFieldsAfterBookmarkSelectionAndMessage(t *testing.T) {
+// The message must outlive out, signal and keys, and freeze must outlive the
+// message: a persistent notice must not hide the only freeze indicator.
+func TestBuildStatusbarDropsSignalFieldsBeforeMessageAndFreeze(t *testing.T) {
 	model := StatusModel{
 		CursorRawLine: 1, TotalRawLines: 10,
 		LogType:    usecase.LogTypePlain,
@@ -1036,14 +1038,16 @@ func TestBuildStatusbarDropsSignalFieldsAfterBookmarkSelectionAndMessage(t *test
 		Bookmarks: []int{1}, PickedCount: 2, Message: "copied",
 	}
 	kept := "lines:1/10 | in:file:eof | type:plain | follow:- | wrap:off"
-	withSignal := kept + " | signal:prop | keys:1 | freeze:off | out:-"
 
-	if got := BuildStatusbar(model, len(withSignal)); got != withSignal {
-		t.Fatalf("statusbar = %q, want %q", got, withSignal)
-	}
-	want := kept
-	if got := BuildStatusbar(model, len(kept+" | out:-")); got != want {
-		t.Fatalf("statusbar = %q, want %q", got, want)
+	for _, want := range []string{
+		kept + " | signal:prop | keys:1 | freeze:off | msg:copied", // bm, sel, out dropped
+		kept + " | keys:1 | freeze:off | msg:copied",               // then signal
+		kept + " | freeze:off | msg:copied",                        // then keys
+		kept + " | freeze:off",                                     // then msg
+	} {
+		if got := BuildStatusbar(model, len(want)); got != want {
+			t.Errorf("width %d: statusbar = %q, want %q", len(want), got, want)
+		}
 	}
 }
 
