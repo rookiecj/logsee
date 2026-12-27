@@ -1,0 +1,214 @@
+package usecase
+
+import "testing"
+
+func newTestSignalTable(t *testing.T, input string) *SignalTable {
+	t.Helper()
+	spec, err := ParseSignalSpec(input, false)
+	if err != nil {
+		t.Fatalf("parse spec %q: %v", input, err)
+	}
+	return NewSignalTable(SignalTableOptions{Spec: spec, MaxKeys: 2000})
+}
+
+func TestSignalTableHighlightsOnlyChangedValueSpans(t *testing.T) {
+	table := newTestSignalTable(t, "prop -time_ns")
+
+	table.Apply(OutputLogRecord{RawLineNumber: 1, Text: "time_ns=1 prop=0xA status=0 aux=1"})
+	table.Flush()
+	second := "time_ns=2 prop=0xA status=1 aux=1"
+	table.Apply(OutputLogRecord{RawLineNumber: 2, Text: second})
+	table.Flush()
+
+	rows := table.Rows()
+	if len(rows) != 1 {
+		t.Fatalf("len(rows) = %d, want 1", len(rows))
+	}
+	if len(rows[0].Highlights) != 1 {
+		t.Fatalf("highlights = %#v, want exactly 1", rows[0].Highlights)
+	}
+	got := rows[0].Highlights[0]
+	if second[got.Start:got.End] != "1" {
+		t.Fatalf("highlighted %q, want the status value %q", second[got.Start:got.End], "1")
+	}
+	if got.Color != SignalDiffColor {
+		t.Fatalf("color = %q, want %q", got.Color, SignalDiffColor)
+	}
+}
+
+func TestSignalTableFirstRecordForKeyHasNoHighlight(t *testing.T) {
+	table := newTestSignalTable(t, "prop")
+
+	table.Apply(OutputLogRecord{RawLineNumber: 1, Text: "prop=0xA status=0"})
+	table.Flush()
+
+	if rows := table.Rows(); len(rows) != 1 || len(rows[0].Highlights) != 0 {
+		t.Fatalf("rows = %#v, want 1 row with no highlights", rows)
+	}
+}
+
+func TestSignalTableApplyDoesNotChangeRowsBeforeFlush(t *testing.T) {
+	table := newTestSignalTable(t, "prop")
+
+	table.Apply(OutputLogRecord{RawLineNumber: 1, Text: "prop=0xA status=0"})
+	table.Flush()
+	table.Apply(OutputLogRecord{RawLineNumber: 2, Text: "prop=0xA status=1"})
+
+	if got := table.Rows()[0].Record.RawLineNumber; got != 1 {
+		t.Fatalf("raw line = %d, want 1 before flush", got)
+	}
+}
+
+func TestSignalTableFlushAccumulatesEveryChangeSinceLastFlush(t *testing.T) {
+	table := newTestSignalTable(t, "prop")
+
+	table.Apply(OutputLogRecord{RawLineNumber: 1, Text: "prop=0xA status=0 aux=1"})
+	table.Flush()
+	table.Apply(OutputLogRecord{RawLineNumber: 2, Text: "prop=0xA status=1 aux=1"})
+	table.Apply(OutputLogRecord{RawLineNumber: 3, Text: "prop=0xA status=1 aux=9"})
+	table.Flush()
+
+	// baseline 은 마지막 flush 시점의 값이다. status 와 aux 가 둘 다 강조되어야 한다.
+	if got := len(table.Rows()[0].Highlights); got != 2 {
+		t.Fatalf("highlights = %d, want 2 accumulated", got)
+	}
+}
+
+func TestSignalTableKeepsFirstArrivalRowOrder(t *testing.T) {
+	table := newTestSignalTable(t, "prop")
+
+	table.Apply(OutputLogRecord{RawLineNumber: 1, Text: "prop=0xA status=0"})
+	table.Apply(OutputLogRecord{RawLineNumber: 2, Text: "prop=0xB status=0"})
+	table.Flush()
+	table.Apply(OutputLogRecord{RawLineNumber: 3, Text: "prop=0xA status=1"})
+	table.Flush()
+
+	rows := table.Rows()
+	if len(rows) != 2 {
+		t.Fatalf("len(rows) = %d, want 2", len(rows))
+	}
+	spec, _ := ParseSignalSpec("prop", false)
+	firstA, _ := spec.RowKey("prop=0xA")
+	if rows[0].Key != firstA {
+		t.Fatalf("rows[0].Key = %q, want the first arrived key %q", rows[0].Key, firstA)
+	}
+}
+
+func TestSignalTableSkipsLineWithoutKeyField(t *testing.T) {
+	table := newTestSignalTable(t, "prop")
+
+	table.Apply(OutputLogRecord{RawLineNumber: 1, Text: "layer=vhal status=0"})
+	table.Flush()
+
+	if got := table.Len(); got != 0 {
+		t.Fatalf("Len() = %d, want 0", got)
+	}
+}
+
+func TestSignalTableHighlightsNewlyAppearedField(t *testing.T) {
+	table := newTestSignalTable(t, "prop")
+
+	table.Apply(OutputLogRecord{RawLineNumber: 1, Text: "prop=0xA status=0"})
+	table.Flush()
+	table.Apply(OutputLogRecord{RawLineNumber: 2, Text: "prop=0xA status=0 aux=7"})
+	table.Flush()
+
+	if got := len(table.Rows()[0].Highlights); got != 1 {
+		t.Fatalf("highlights = %d, want 1 for the new field", got)
+	}
+}
+
+func TestSignalTableHonoursMaxKeysInLivePhase(t *testing.T) {
+	spec, err := ParseSignalSpec("prop", false)
+	if err != nil {
+		t.Fatalf("parse spec: %v", err)
+	}
+	table := NewSignalTable(SignalTableOptions{Spec: spec, MaxKeys: 1})
+
+	table.Apply(OutputLogRecord{RawLineNumber: 1, Text: "prop=0xA status=0"})
+	table.Apply(OutputLogRecord{RawLineNumber: 2, Text: "prop=0xB status=0"})
+	table.Apply(OutputLogRecord{RawLineNumber: 3, Text: "prop=0xA status=1"})
+	table.Flush()
+
+	rows := table.Rows()
+	if table.Len() != 1 || len(rows) != 1 {
+		t.Fatalf("Len() = %d, rows = %#v, want only the first key", table.Len(), rows)
+	}
+	if rows[0].Key != "0xA" || rows[0].Record.RawLineNumber != 3 {
+		t.Fatalf("row = %#v, want key 0xA updated to line 3", rows[0])
+	}
+}
+
+func TestSignalTableIgnoreCaseComparesValuesAndKeepsOriginalText(t *testing.T) {
+	spec, err := ParseSignalSpec("prop", true)
+	if err != nil {
+		t.Fatalf("parse spec: %v", err)
+	}
+	table := NewSignalTable(SignalTableOptions{Spec: spec, MaxKeys: 2000})
+
+	table.Apply(OutputLogRecord{RawLineNumber: 1, Text: "prop=0xA state=ON"})
+	table.Flush()
+	second := "PROP=0XA State=on"
+	table.Apply(OutputLogRecord{RawLineNumber: 2, Text: second})
+	table.Flush()
+
+	rows := table.Rows()
+	if len(rows) != 1 || rows[0].Record.Text != second {
+		t.Fatalf("rows = %#v, want 1 row showing %q", rows, second)
+	}
+	if len(rows[0].Highlights) != 0 {
+		t.Fatalf("highlights = %#v, want none for a case-only difference", rows[0].Highlights)
+	}
+}
+
+func TestSignalTablePairsRepeatedFieldsInOrder(t *testing.T) {
+	table := newTestSignalTable(t, "prop")
+
+	table.Apply(OutputLogRecord{RawLineNumber: 1, Text: "prop=0xA v=1 v=2"})
+	table.Flush()
+	second := "prop=0xA 상태=켜짐 v=1 v=3"
+	table.Apply(OutputLogRecord{RawLineNumber: 2, Text: second})
+	table.Flush()
+
+	got := table.Rows()[0].Highlights
+	if len(got) != 1 || second[got[0].Start:got[0].End] != "3" {
+		t.Fatalf("highlights = %#v, want only the second v value", got)
+	}
+}
+
+func TestSignalTableHighlightsLastOnlyUntilNextFlush(t *testing.T) {
+	table := newTestSignalTable(t, "prop")
+
+	table.Apply(OutputLogRecord{RawLineNumber: 1, Text: "prop=0xA status=0"})
+	table.Flush()
+	table.Apply(OutputLogRecord{RawLineNumber: 2, Text: "prop=0xA status=1"})
+	table.Flush()
+	table.Flush()
+
+	if got := table.Rows()[0].Highlights; len(got) != 0 {
+		t.Fatalf("highlights = %#v, want none after an idle flush", got)
+	}
+}
+
+func TestSignalTableResetDropsRows(t *testing.T) {
+	table := newTestSignalTable(t, "prop")
+
+	table.Apply(OutputLogRecord{RawLineNumber: 1, Text: "prop=0xA status=0"})
+	table.Flush()
+	table.Reset()
+
+	if table.Len() != 0 || len(table.Rows()) != 0 {
+		t.Fatalf("Len() = %d, want an empty table after Reset", table.Len())
+	}
+	table.Apply(OutputLogRecord{RawLineNumber: 2, Text: "prop=0xA status=1"})
+	table.Flush()
+	if rows := table.Rows(); len(rows) != 1 || len(rows[0].Highlights) != 0 {
+		t.Fatalf("rows = %#v, want a fresh row with no highlights", rows)
+	}
+}
+
+func TestSignalDiffColorIsNotASearchColor(t *testing.T) {
+	if IsSearchColorName(SignalDiffColor) {
+		t.Fatalf("%q collides with a search color name", SignalDiffColor)
+	}
+}
