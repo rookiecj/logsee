@@ -253,6 +253,35 @@ func TestParseArgsRejectsMultipleInputPaths(t *testing.T) {
 	}
 }
 
+func TestParseAcceptsSignalOption(t *testing.T) {
+	options, err := ParseArgs([]string{"--signal", "prop,client_id -time_ns", "android.log"})
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if options.Signal != "prop,client_id -time_ns" {
+		t.Fatalf("Signal = %q, want %q", options.Signal, "prop,client_id -time_ns")
+	}
+}
+
+func TestParseRejectsSignalOptionWithoutValue(t *testing.T) {
+	if _, err := ParseArgs([]string{"--signal"}); err == nil {
+		t.Fatal("ParseArgs(--signal) = nil error, want error")
+	}
+}
+
+func TestUsageMentionsSignalOption(t *testing.T) {
+	usage := Usage()
+
+	for _, want := range []string{
+		"--signal <key[,key] [-field]...>",
+		"signal 모드로 시작한다. 키 필드로 행을 묶고 변경된 값을 강조한다.",
+	} {
+		if !strings.Contains(usage, want) {
+			t.Fatalf("usage %q does not contain %q", usage, want)
+		}
+	}
+}
+
 type sampleRecordingSource struct {
 	path    string
 	lines   []string

@@ -11,6 +11,7 @@ type Options struct {
 	OutPath    string
 	ConfigPath string
 	LogType    string
+	Signal     string
 	IgnoreCase bool
 	Version    bool
 }
@@ -24,6 +25,7 @@ Options:
   --config <path>                        config.toml path
   --log-type <auto|plain|adb|kernel>     입력 로그의 타입
   --out <path>                           stdio SOT output path (default: ./logsee-YYYYMMDD-HHMMSS.log)
+  --signal <key[,key] [-field]...>       signal 모드로 시작한다. 키 필드로 행을 묶고 변경된 값을 강조한다.
   --ignore-case                          ignore case for filtering
   --version                              print version and exit
 `
@@ -62,6 +64,7 @@ func newFlagSet(options *Options) *flag.FlagSet {
 	flags.StringVar(&options.OutPath, "out", "", "stdio SOT output path")
 	flags.StringVar(&options.ConfigPath, "config", "", "config file path")
 	flags.StringVar(&options.LogType, "log-type", "", "input log type")
+	flags.StringVar(&options.Signal, "signal", "", "signal mode key and field spec")
 	flags.BoolVar(&options.IgnoreCase, "ignore-case", false, "ignore case for filtering")
 	flags.BoolVar(&options.Version, "version", false, "print version and exit")
 	return flags
