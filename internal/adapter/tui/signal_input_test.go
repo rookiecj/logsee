@@ -29,6 +29,8 @@ func TestRenderSignalInputOverlayShowsParseError(t *testing.T) {
 func TestRenderFrameOverlaysSignalInputOverLogZoneOnly(t *testing.T) {
 	model := RenderModel{
 		Width: 40, Height: 10,
+		Filter:      TextInputModel{Text: "level:ERROR", CursorPos: 5},
+		Search:      TextInputModel{Text: "timeout", CursorPos: 3},
 		SignalInput: TextInputModel{Text: "prop", Editing: true},
 		Logs:        []LogLineModel{{RawLineNumber: 1, Text: "prop=0xA"}},
 		Status:      StatusModel{CursorRawLine: 1, TotalRawLines: 1},
@@ -37,30 +39,16 @@ func TestRenderFrameOverlaysSignalInputOverLogZoneOnly(t *testing.T) {
 	model.SignalInputOpen = true
 	open := RenderFrame(model)
 
-	// Zone 전체를 돌려준다. Height 와 Lines 가 모두 필요하다. Lines 는 실제
-	// 로그 줄만 담아서 zone 높이와 다르다. 위치 색인(Zones[2])은 쓰지 않는다.
-	// zone 순서가 바뀌면 조용히 다른 zone 을 읽기 때문이다.
-	findZone := func(frame Frame, name ZoneName) Zone {
-		t.Helper()
-		for _, zone := range frame.Zones {
-			if zone.Name == name {
-				return zone
-			}
-		}
-		t.Fatalf("zone %q missing", name)
-		return Zone{}
-	}
-
 	// list zone 만 오버레이로 바뀌어야 한다. 높이는 오버레이를 닫은 frame 에서
 	// 가져온다. 열린 frame 에서 가져오면 자기 자신과 비교하는 꼴이 된다.
-	want := RenderSignalInputOverlay(model.SignalInput, 40, findZone(closed, ZoneLogList).Height)
-	if got := findZone(open, ZoneLogList).Lines; !reflect.DeepEqual(got, want) {
+	want := RenderSignalInputOverlay(model.SignalInput, 40, findZone(t, closed, ZoneLogList).Height)
+	if got := findZone(t, open, ZoneLogList).Lines; !reflect.DeepEqual(got, want) {
 		t.Fatalf("list zone = %#v, want the overlay %#v", got, want)
 	}
 
-	// 나머지 zone 은 글자 하나 달라지면 안 된다.
+	// 나머지 zone 은 통째로 같아야 한다. 화면은 Lines 가 아니라 Input 으로 그린다.
 	for _, name := range []ZoneName{ZoneFilterInput, ZoneSearchInput, ZoneStatusbar} {
-		if !reflect.DeepEqual(findZone(open, name).Lines, findZone(closed, name).Lines) {
+		if !reflect.DeepEqual(findZone(t, open, name), findZone(t, closed, name)) {
 			t.Fatalf("zone %q changed when the signal overlay opened", name)
 		}
 	}
@@ -68,6 +56,11 @@ func TestRenderFrameOverlaysSignalInputOverLogZoneOnly(t *testing.T) {
 	// 로그 줄은 가려져야 한다.
 	if strings.Contains(FrameText(open), "prop=0xA") {
 		t.Fatal("the overlay must cover the log line")
+	}
+
+	// 실제 화면은 StyledFrameText 로 그린다. 여기에 오버레이가 보여야 한다.
+	if !strings.Contains(StyledFrameText(open), "SIGNAL INPUT") {
+		t.Fatal("the styled screen must show the signal overlay")
 	}
 }
 
@@ -107,14 +100,14 @@ func TestRenderFrameDrawsHelpAndHistoryPickerAboveSignalInput(t *testing.T) {
 		HistoryPickerItems: []string{"event"},
 	}
 
-	got := RenderFrame(model).Zones[2].Lines
+	got := findZone(t, RenderFrame(model), ZoneLogList).Lines
 	want := HistoryPickerViewportLines("Signal history", []string{"event"}, 0, 0, 7, 40)
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("list zone = %#v, want the history picker %#v", got, want)
 	}
 
 	model.HelpOpen = true
-	got = RenderFrame(model).Zones[2].Lines
+	got = findZone(t, RenderFrame(model), ZoneLogList).Lines
 	if want := HelpViewportLines(0, 7, 40); !reflect.DeepEqual(got, want) {
 		t.Fatalf("list zone = %#v, want help %#v", got, want)
 	}
