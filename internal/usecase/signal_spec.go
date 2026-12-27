@@ -28,6 +28,9 @@ func ParseSignalSpec(input string, ignoreCase bool) (SignalSpec, error) {
 		if !validFilterTag(field) {
 			return SignalSpec{}, fmt.Errorf("invalid signal key field %q", field)
 		}
+		if strings.HasPrefix(field, "-") {
+			return SignalSpec{}, fmt.Errorf("signal key field %q cannot start with '-'", field)
+		}
 		spec.keyFields = append(spec.keyFields, field)
 	}
 

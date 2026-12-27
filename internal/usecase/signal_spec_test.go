@@ -22,6 +22,7 @@ func TestParseSignalSpecRejectsInvalidInput(t *testing.T) {
 		"prop -prop",            // 키 필드를 제외로도 지정
 		"prop, -time_ns",        // 빈 키 필드
 		"prop,cli ent -time_ns", // 필드 이름에 공백
+		"prop,-time_ns",         // 키 필드가 `-` 로 시작
 	}
 	for _, input := range cases {
 		if _, err := ParseSignalSpec(input, false); err == nil {
