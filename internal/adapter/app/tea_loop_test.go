@@ -2,8 +2,10 @@ package app
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -26,6 +28,56 @@ func TestTeaKeyToLoopInputMapsCtrlFAndCtrlBToPageNavigation(t *testing.T) {
 			got := teaKeyToLoopInput(tea.KeyMsg(tea.Key{Type: tt.key}))
 			if got.event != tt.want {
 				t.Fatalf("teaKeyToLoopInput(%s) event = %v, want %v", tt.name, got.event, tt.want)
+			}
+		})
+	}
+}
+
+// batchMessages runs the commands of cmd and returns the messages that arrive
+// in time. Commands that wait on a source never send one.
+func batchMessages(cmd tea.Cmd) []tea.Msg {
+	if cmd == nil {
+		return nil
+	}
+	results := make(chan tea.Msg, 16)
+	run := func(c tea.Cmd) { go func() { results <- c() }() }
+	run(cmd)
+	var messages []tea.Msg
+	deadline := time.After(2 * signalFlushInterval)
+	for {
+		select {
+		case msg := <-results:
+			if batch, ok := msg.(tea.BatchMsg); ok {
+				for _, c := range batch {
+					run(c)
+				}
+				continue
+			}
+			messages = append(messages, msg)
+		case <-deadline:
+			return messages
+		}
+	}
+}
+
+func TestTeaLoopInitSchedulesSignalFlush(t *testing.T) {
+	// 닫힌 채널이 아니라 조용한 채널을 쓴다. 테스트 끝에 닫아 goroutine 을 푼다.
+	refresh, done, results := make(chan struct{}), make(chan error), make(chan sourceResult)
+	defer close(refresh)
+	defer close(done)
+	defer close(results)
+	stream := &stdioStream{refresh: refresh, done: done}
+	jobs := &sourceJobs{results: results}
+
+	for name, model := range map[string]teaLoopModel{
+		"source jobs":            {jobs: jobs},
+		"source jobs and stream": {jobs: jobs, stream: stream},
+		"no jobs":                {},
+		"stream":                 {stream: stream},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if messages := batchMessages(model.Init()); !slices.Contains(messages, tea.Msg(signalFlushMsg{})) {
+				t.Fatalf("Init() messages = %#v, want a signal flush tick", messages)
 			}
 		})
 	}

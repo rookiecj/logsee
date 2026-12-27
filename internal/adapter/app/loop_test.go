@@ -2220,14 +2220,24 @@ func TestLoopStartupSignalTurnsModeOn(t *testing.T) {
 
 func TestLoopStartupSignalReportsParseErrorAndStaysOff(t *testing.T) {
 	state := newPlainLoopState(t, []string{"prop=0xA status=0"})
+	state.resize(80, 10)
 
 	state.applyStartupSignal("-time_ns")
 
 	if state.signalActive() {
 		t.Fatal("a bad --signal must leave signal mode off")
 	}
-	if want := "signal spec must start with key fields"; state.runtimeMessage != want {
-		t.Fatalf("runtime message = %q, want %q", state.runtimeMessage, want)
+	if state.focus != loopFocusSignalInput || state.signalEditingText != "-time_ns" || state.signalError == "" {
+		t.Fatalf("focus = %v, text = %q, error = %q; want the signal input open with the bad spec", state.focus, state.signalEditingText, state.signalError)
+	}
+	// 80칸에서도 이유가 보여야 한다.
+	if frame := tui.FrameText(state.renderFrame()); !strings.Contains(frame, "err: signal spec must start with key fields\n") {
+		t.Fatalf("frame = %q, want the parse error in the overlay", frame)
+	}
+	// 커서는 입력 끝에 있어서 바로 고칠 수 있다.
+	typeLoopKeys(state, "x")
+	if state.signalEditingText != "-time_nsx" {
+		t.Fatalf("text after typing = %q, want the cursor at the end", state.signalEditingText)
 	}
 }
 
@@ -2338,19 +2348,20 @@ func TestLoopSignalInputEscKeepsAppliedSpec(t *testing.T) {
 }
 
 func TestLoopSignalModeSearchAndBookmarkFollowRowOrder(t *testing.T) {
-	// 행 순서는 A(raw 3), B(raw 2) 다. raw 순서로 움직이면 커서가 다른 곳에 선다.
-	state := newSignalLoopState(t, []string{"prop=0xA v=old", "prop=0xB v=hit", "prop=0xA v=new"}, "prop")
-	state.bookmarks.ToggleRawLine(2)
+	// "hit" 는 row 0 이고 records index 2 다. 로그 목록 경로를 타면 다른 곳에 선다.
+	state := newSignalLoopState(t, []string{"prop=0xA v=old", "prop=0xB v=x", "prop=0xA v=hit"}, "prop")
+	state.bookmarks.ToggleRawLine(3)
 	state.searchText = "hit"
 
-	typeLoopKeys(state, "n")
-	if got := state.cursorRawLine(); got != 2 {
-		t.Fatalf("cursor raw line after n = %d, want 2", got)
+	state.handleInput(context.Background(), eventLoopInput(loopEventEnd))
+	typeLoopKeys(state, "p")
+	if got := state.cursorRawLine(); got != 3 {
+		t.Fatalf("cursor raw line after p = %d, want 3", got)
 	}
-	state.handleInput(context.Background(), eventLoopInput(loopEventHome))
+	state.handleInput(context.Background(), eventLoopInput(loopEventEnd))
 	typeLoopKeys(state, "1")
-	if got := state.cursorRawLine(); got != 2 {
-		t.Fatalf("cursor raw line after bookmark jump = %d, want 2", got)
+	if got := state.cursorRawLine(); got != 3 {
+		t.Fatalf("cursor raw line after bookmark jump = %d, want 3", got)
 	}
 }
 
@@ -2518,5 +2529,78 @@ func TestLoopSignalEntryHighlightsSurviveIdleTicks(t *testing.T) {
 
 	if got := highlightedTexts(state.visibleLogLines()[0], usecase.SignalDiffColor); !reflect.DeepEqual(got, []string{"1"}) {
 		t.Fatalf("diff highlights = %q after idle ticks, want the entry change", got)
+	}
+}
+
+func TestLoopEscRestoresFollowFromBeforeSignalMode(t *testing.T) {
+	state := newPlainLoopState(t, []string{"prop=0xA v=0", "prop=0xB v=0"})
+	state.navigation.Move(usecase.NavigationMoveLastAndFollow)
+	if err := state.applySignalSpec("prop"); err != nil {
+		t.Fatalf("apply signal spec: %v", err)
+	}
+	state.resize(200, 12)
+
+	state.handleInput(context.Background(), eventLoopInput(loopEventEsc))
+
+	if !state.navigation.Follow() {
+		t.Fatal("follow was on before signal mode, so it must be on again after Esc")
+	}
+}
+
+// Bubble Tea sends a WindowSizeMsg right after start, which rebuilds navigation.
+func TestLoopSignalModeKeepsFollowOffAfterResize(t *testing.T) {
+	state := newSignalLoopState(t, []string{"prop=0xA v=0", "prop=0xB v=0"}, "prop")
+
+	state.resize(200, 12)
+	state.navigation.Move(usecase.NavigationMoveLastAndFollow)
+
+	if state.navigation.Follow() {
+		t.Fatal("G after a resize must not enable follow in signal mode")
+	}
+}
+
+// syncFrameCounter counts frames written by a loop running in another goroutine.
+type syncFrameCounter struct {
+	mu     sync.Mutex
+	frames int
+}
+
+func (c *syncFrameCounter) Write(p []byte) (int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.frames += strings.Count(string(p), "signal:prop")
+	return len(p), nil
+}
+
+func (c *syncFrameCounter) count() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.frames
+}
+
+// The tick is visible from outside only through the frames it draws.
+func TestInteractiveLoopSchedulesSignalFlushTick(t *testing.T) {
+	logPath := writeLoopLog(t, "prop=0xA v=0\n")
+	keys, keyWriter := io.Pipe()
+	var frames syncFrameCounter
+	done := make(chan error, 1)
+	go func() {
+		done <- Run(context.Background(), cli.Options{InputPath: logPath, Signal: "prop"}, keys, &frames,
+			RunOptions{Width: 200, Height: 8, HomeDir: t.TempDir(), Interactive: true})
+	}()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for frames.count() < 3 && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	got := frames.count()
+	if _, err := keyWriter.Write([]byte("q")); err != nil {
+		t.Fatalf("send q: %v", err)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if got < 3 {
+		t.Fatalf("frames = %d without any key, want the flush tick to redraw", got)
 	}
 }

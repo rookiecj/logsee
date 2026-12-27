@@ -433,24 +433,16 @@ func (s *loopState) applySignalSpec(input string) error {
 		return err
 	}
 	s.clearSelectionMode()
-	if !s.signalActive() {
-		logNavigation, err := usecase.NewNavigationState(usecase.NavigationOptions{
-			OutputCount:       s.outputCount(),
-			ViewportHeight:    s.listHeight,
-			CursorOutputIndex: s.navigation.CursorOutputIndex(),
-			ScrollOffset:      s.navigation.ScrollOffset(),
-		})
-		if err != nil {
-			return err
-		}
-		s.logNavigation = logNavigation
-	}
 	signalNavigation, err := usecase.NewNavigationState(usecase.NavigationOptions{
 		ViewportHeight: s.listHeight,
 		DisableFollow:  true,
 	})
 	if err != nil {
 		return err
+	}
+	// The log list keeps its position, follow included, until signal mode ends.
+	if !s.signalActive() {
+		s.logNavigation = s.navigation
 	}
 	s.navigation = signalNavigation
 	s.signalSpec = spec
@@ -462,13 +454,16 @@ func (s *loopState) applySignalSpec(input string) error {
 }
 
 // applyStartupSignal applies the --signal value. A bad value must not stop the
-// program, so the error goes to the statusbar.
+// program. It opens the signal input with the value and the error, where the
+// user can fix it. The statusbar drops messages at common widths.
 func (s *loopState) applyStartupSignal(input string) {
 	if input == "" {
 		return
 	}
 	if err := s.applySignalSpec(input); err != nil {
-		s.setPersistentRuntimeMessage(err.Error())
+		s.openSignalInput()
+		s.signalEditingText, s.signalCursor = input, runeCount(input)
+		s.signalError = err.Error()
 	}
 }
 
