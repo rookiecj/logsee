@@ -551,6 +551,16 @@ func BuildStatusbar(model StatusModel, width int) string {
 		return line
 	}
 
+	// Drop a message that cannot fit even with every other omittable field
+	// gone. Otherwise the loop below evicts those fields for nothing.
+	alone := cloneStatusFields(fields)
+	for _, key := range []string{"bm", "sel", "out", "signal", "keys"} {
+		alone = omitStatusField(alone, key)
+	}
+	if !fits(joinStatusFields(alone), width) {
+		fields = omitStatusField(fields, "msg")
+	}
+
 	fields = abbreviatePathFields(fields, width)
 	if line := joinStatusFields(fields); fits(line, width) {
 		return line

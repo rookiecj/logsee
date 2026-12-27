@@ -1051,6 +1051,55 @@ func TestBuildStatusbarDropsSignalFieldsBeforeMessageAndFreeze(t *testing.T) {
 	}
 }
 
+// A message that cannot fit even alone must not take other fields with it.
+func TestBuildStatusbarHopelessMessageDoesNotEvictOtherFields(t *testing.T) {
+	signal := StatusModel{
+		CursorRawLine: 6, TotalRawLines: 6,
+		LogType:    usecase.LogTypePlain,
+		SignalSpec: "prop", SignalKeys: 6,
+		Message: "press f to freeze before select or copy",
+	}
+	normal := StatusModel{
+		CursorRawLine: 6, TotalRawLines: 6,
+		LogType:    usecase.LogTypePlain,
+		OutputPath: "/tmp/out.log",
+		Message:    signal.Message,
+	}
+	kept := "lines:6/6 | in:file:eof | type:plain | follow:- | wrap:off"
+
+	for _, tc := range []struct {
+		model StatusModel
+		width int
+		want  string
+	}{
+		{signal, 80, kept + " | keys:6 | freeze:off"},
+		{signal, 100, kept + " | signal:prop | keys:6 | freeze:off"},
+		{signal, 114, kept + " | signal:prop | keys:6 | freeze:off | out:- | bm:-"},
+		{normal, 80, "lines:6/6 | in:file:eof | type:plain | follow:off | wrap:off | out:/t...log"},
+	} {
+		if got := BuildStatusbar(tc.model, tc.width); got != tc.want {
+			t.Errorf("width %d: statusbar = %q, want %q", tc.width, got, tc.want)
+		}
+	}
+}
+
+// A message that can fit still displaces out, bm and signal at middle widths.
+func TestBuildStatusbarShortMessageDisplacesSignalAtMiddleWidth(t *testing.T) {
+	model := StatusModel{
+		CursorRawLine: 6, TotalRawLines: 6,
+		LogType:    usecase.LogTypePlain,
+		SignalSpec: "prop", SignalKeys: 6,
+		Message: "3 lines copied",
+	}
+	want := "lines:6/6 | in:file:eof | type:plain | follow:- | wrap:off | keys:6 | freeze:off | msg:3 lines copied"
+
+	for _, width := range []int{len(want), 109} {
+		if got := BuildStatusbar(model, width); got != want {
+			t.Errorf("width %d: statusbar = %q, want %q", width, got, want)
+		}
+	}
+}
+
 func TestStyledLogLineUsesDistinctStyleForSignalDiffColor(t *testing.T) {
 	signal := styleLogLine(LogLineModel{
 		Text:       "prop=0xA status=1",
