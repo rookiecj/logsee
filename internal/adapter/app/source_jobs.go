@@ -399,6 +399,10 @@ func scanSignalLines(ctx context.Context, req signalRequest) (result signalResul
 	if result.err = ctx.Err(); result.err != nil {
 		return
 	}
+	// Read EOF before the size. In the other order, an old size could end inside
+	// a line that the finished stream has completed since.
+	stdio := req.session.Mode == usecase.InputModeStdio
+	ended := stdio && req.session.Progress().EOF
 	size, err := readableSize(req.session, req.path)
 	if err != nil {
 		result.err = err
@@ -416,11 +420,10 @@ func scanSignalLines(ctx context.Context, req signalRequest) (result signalResul
 		return
 	}
 	// A line without a newline may still be growing, and half a key would make
-	// its own row. Only the scan of existing lines takes it, because a file that
-	// no longer grows must show its last line.
+	// its own row. It is complete when the stream has ended. A file gives no such
+	// sign, so only the scan of existing lines takes it.
 	end := total
-	growing := req.session.Mode == usecase.InputModeStdio && !req.session.Progress().EOF
-	if unterminated && (!req.scanning || growing) {
+	if unterminated && !ended && (stdio || !req.scanning) {
 		end--
 	}
 	stop := min(end, req.next+signalScanBatch-1)

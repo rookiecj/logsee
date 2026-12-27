@@ -478,43 +478,99 @@ func TestInteractiveLoopScansInTheBackground(t *testing.T) {
 	}
 }
 
-// A running stream publishes bytes that can end inside a line. Even the first
-// scan must wait for the rest of that line.
-func TestSignalScanWaitsForAStreamingLine(t *testing.T) {
-	outPath := writeLoopLog(t, "")
-	session, sourcePath, closeInput, err := openInputSession(usecase.InputRequest{OutPath: outPath})
+// stdinStream runs a stdio session that the test feeds by hand.
+type stdinStream struct {
+	session    usecase.InputSession
+	sourcePath string
+	writer     *io.PipeWriter
+}
+
+func startStdinStream(t *testing.T) stdinStream {
+	t.Helper()
+	session, sourcePath, closeInput, err := openInputSession(usecase.InputRequest{OutPath: writeLoopLog(t, "")})
 	if err != nil {
 		t.Fatalf("open stdio session: %v", err)
 	}
-	defer closeInput()
 	input, writer := io.Pipe()
 	stream := startStdioStream(context.Background(), session, input)
-	defer func() { _ = stream.stop() }()
-	defer writer.Close()
+	t.Cleanup(func() {
+		writer.Close()
+		_ = stream.stop()
+		closeInput()
+	})
+	return stdinStream{session: session, sourcePath: sourcePath, writer: writer}
+}
 
-	const published = "prop=0xAA status=0\nprop=0xB"
-	if _, err := io.WriteString(writer, published); err != nil {
-		t.Fatalf("write stdin: %v", err)
-	}
+func (s stdinStream) waitFor(t *testing.T, done func(port.SourceProgress) bool) {
+	t.Helper()
 	deadline := time.After(5 * time.Second)
-	for session.Progress().PublishedBytes < int64(len(published)) {
+	for !done(s.session.Progress()) {
 		select {
 		case <-deadline:
-			t.Fatalf("published %d bytes", session.Progress().PublishedBytes)
+			t.Fatalf("stream progress = %+v", s.session.Progress())
 		case <-time.After(10 * time.Millisecond):
 		}
 	}
-	state, err := newLoopState(context.Background(), session, sourcePath, usecase.LogTypePlain, 200, 10, unboundedRecordLimit, t.TempDir())
+}
+
+// publish writes text and waits until all total bytes are in the SOT.
+func (s stdinStream) publish(t *testing.T, text string, total int) {
+	t.Helper()
+	if _, err := io.WriteString(s.writer, text); err != nil {
+		t.Fatalf("write stdin: %v", err)
+	}
+	s.waitFor(t, func(p port.SourceProgress) bool { return p.PublishedBytes >= int64(total) })
+}
+
+func (s stdinStream) signalState(t *testing.T) *loopState {
+	t.Helper()
+	state, err := newLoopState(context.Background(), s.session, s.sourcePath, usecase.LogTypePlain, 200, 10, unboundedRecordLimit, t.TempDir())
 	if err != nil {
 		t.Fatalf("new loop state: %v", err)
 	}
 	if err := state.applySignalSpec("prop"); err != nil {
 		t.Fatalf("apply signal spec: %v", err)
 	}
+	return state
+}
+
+// A running stream publishes bytes that can end inside a line. Even the first
+// scan must wait for the rest of that line.
+func TestSignalScanWaitsForAStreamingLine(t *testing.T) {
+	stream := startStdinStream(t)
+	const published = "prop=0xAA status=0\nprop=0xB"
+	stream.publish(t, published, len(published))
+	state := stream.signalState(t)
 
 	scanSignal(t, state)
 
 	if got := state.signalTable.Len(); got != 1 {
 		t.Fatalf("Len() = %d, want 1: the unfinished line must not make a key", got)
+	}
+}
+
+// The end of a stream completes its last line, which gets no newline.
+func TestSignalScanTakesTheLastLineWhenTheStreamEnds(t *testing.T) {
+	stream := startStdinStream(t)
+	const first, tail = "prop=0xA status=0\n", "prop=0xB status=0"
+	stream.publish(t, first, len(first))
+	state := stream.signalState(t)
+	scanSignal(t, state)
+
+	stream.publish(t, tail, len(first)+len(tail))
+	scanSignal(t, state)
+	state.flushSignal()
+	if got := state.signalTable.Len(); got != 1 {
+		t.Fatalf("Len() before EOF = %d, want 1: the line can still grow", got)
+	}
+
+	stream.writer.Close()
+	stream.waitFor(t, func(p port.SourceProgress) bool { return p.EOF })
+	scanSignal(t, state)
+	state.flushSignal()
+
+	rows := state.visibleLogLines()
+	if len(rows) != 2 || rows[1].Text != tail {
+		t.Fatalf("rows after EOF = %#v, want the last line as a second key", rows)
 	}
 }

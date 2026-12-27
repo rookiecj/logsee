@@ -2483,7 +2483,7 @@ func TestTeaLoopStartupSignalSurvivesAsyncSourceResults(t *testing.T) {
 		t.Fatalf("cursor = %d follow = %v after a source result, want the signal cursor kept", got, state.navigation.Follow())
 	}
 
-	// 필터가 바뀌면 새 소스 결과로 표를 다시 만든다.
+	// 필터가 바뀌면 scan이 표를 다시 만들고, 뒤의 소스 결과가 그 표를 유지한다.
 	state.filterEditingText = "prop:0xB"
 	state.applyFilterEditingText()
 	scanSignal(t, state)
