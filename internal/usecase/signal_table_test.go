@@ -299,6 +299,39 @@ func TestSignalTableSingleRecordKeyHasNoHighlight(t *testing.T) {
 	}
 }
 
+func TestSignalTableResetLeavesScanPhase(t *testing.T) {
+	table := newTestSignalTable(t, "prop")
+
+	table.BeginScan()
+	table.Reset()
+	// Reset 이 scan 을 끄지 않으면 Flush 가 무시되어 행이 0개가 된다.
+	table.Apply(OutputLogRecord{RawLineNumber: 1, Text: "prop=0xA status=0"})
+	table.Flush()
+
+	if got := len(table.Rows()); got != 1 {
+		t.Fatalf("rows after Reset = %d, want 1; the table is stuck in the scan phase", got)
+	}
+}
+
+func TestSignalTableEndScanWithoutBeginScanKeepsVisibleHighlights(t *testing.T) {
+	table := newTestSignalTable(t, "prop")
+
+	table.Apply(OutputLogRecord{RawLineNumber: 1, Text: "prop=0xA status=0"})
+	table.Flush()
+	table.Apply(OutputLogRecord{RawLineNumber: 2, Text: "prop=0xA status=1"})
+	table.Flush()
+	if got := len(table.Rows()[0].Highlights); got != 1 {
+		t.Fatalf("highlights before EndScan = %d, want 1", got)
+	}
+
+	// 짝이 안 맞는 EndScan 은 주기 밖 flush 를 일으켜 보이던 강조를 지운다.
+	table.EndScan()
+
+	if got := len(table.Rows()[0].Highlights); got != 1 {
+		t.Fatalf("highlights after a stray EndScan = %d, want the visible 1 to survive", got)
+	}
+}
+
 func TestSignalTableRejectsNewKeysAtCapButKeepsUpdatingExistingOnes(t *testing.T) {
 	spec, _ := ParseSignalSpec("prop", false)
 	table := NewSignalTable(SignalTableOptions{Spec: spec, MaxKeys: 2})

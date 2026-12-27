@@ -95,8 +95,12 @@ func (t *SignalTable) BeginScan() {
 }
 
 // EndScan flushes once, so each key shows the change between its last two
-// records, and returns to the live phase.
+// records, and returns to the live phase. Outside a scan it does nothing, so a
+// stray call cannot clear the visible highlights early.
 func (t *SignalTable) EndScan() {
+	if !t.scanning {
+		return
+	}
 	t.scanning = false
 	t.Flush()
 }
@@ -118,7 +122,7 @@ func (t *SignalTable) Rows() []SignalRow {
 	return rows
 }
 
-// Len returns the number of rows.
+// Len returns the number of rows. It is 0 during a scan, like Rows.
 func (t *SignalTable) Len() int {
 	return t.flushed
 }
