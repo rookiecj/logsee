@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	"logsee/internal/adapter/filesystem"
+	"logsee/internal/adapter/tui"
 	"logsee/internal/port"
 	"logsee/internal/usecase"
 )
@@ -367,6 +368,7 @@ type signalFeed struct {
 	logType usecase.LogType // type that the active filter was compiled for
 	next    int             // first raw line that is not applied as a complete line
 	partial string          // applied text of line next while it had no newline
+	mark    int             // next as the previous flush tick saw it
 
 	scanning, due, busy bool
 	cancel              context.CancelFunc
@@ -556,12 +558,48 @@ func (s *loopState) applySignalResult(result signalResult) {
 	}
 	feed.next, feed.partial = result.next, result.partial
 	feed.due = feed.due || result.more
-	if feed.scanning && !result.more {
-		feed.scanning = false
-		s.signalTable.EndScan()
-		s.navigation.SetOutputCount(s.signalTable.Len())
+	if !result.more && !s.signalStreamArriving() {
+		s.endSignalScan()
 	}
 	s.noteSignalKeyCap()
+}
+
+// signalStreamArriving reports whether a stdio stream is still being copied into
+// the SOT. Catching up with the SOT means nothing then: the rest of the burst is
+// still on its way, and ending the scan there leaves it to the live phase, where
+// the first flush of a key has no baseline to compare against.
+func (s *loopState) signalStreamArriving() bool {
+	return s.readState == tui.ReadStateRead
+}
+
+// endSignalScan leaves the scan phase and publishes one row per key, each with
+// the change between its last two records.
+func (s *loopState) endSignalScan() {
+	feed := s.signalFeed
+	if feed == nil || !feed.scanning {
+		return
+	}
+	feed.scanning = false
+	s.signalTable.EndScan()
+	s.navigation.SetOutputCount(s.signalTable.Len())
+}
+
+// settleSignalScan ends a scan that waits only for more of an arriving stdio
+// stream. The flush tick is the settle point: the feed is idle and the stream
+// delivered no line during the whole interval, so the burst has ended. A stream
+// that keeps delivering keeps the scan open, exactly as a large file does, and
+// silence before the first line does not settle anything, because a dump may
+// start late.
+func (s *loopState) settleSignalScan() {
+	feed := s.signalFeed
+	if feed == nil || !feed.scanning || feed.due || feed.busy || feed.next <= 1 {
+		return
+	}
+	if feed.mark != feed.next {
+		feed.mark = feed.next
+		return
+	}
+	s.endSignalScan()
 }
 
 // scanSignalSource feeds every line that has not been applied yet, and returns

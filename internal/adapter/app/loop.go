@@ -635,6 +635,7 @@ func (s *loopState) flushSignal() {
 	if !s.signalActive() {
 		return
 	}
+	s.settleSignalScan()
 	s.noteSignalKeyCap()
 	if s.signalFreeze {
 		return

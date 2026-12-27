@@ -228,6 +228,148 @@ func TestSignalScanOnStdioSotReadsExistingLines(t *testing.T) {
 	}
 }
 
+// newArrivingStdioLoopState gives a stdio session whose stream is still being
+// copied into the SOT. Catching up with the SOT means nothing there: the rest
+// of the burst is still on its way. BUG-018 lives in that gap.
+func newArrivingStdioLoopState(t *testing.T, content string) *loopState {
+	t.Helper()
+	path := writeLoopLog(t, content)
+	state, err := newLoopState(context.Background(),
+		usecase.InputSession{Mode: usecase.InputModeStdio, SOTPath: path},
+		path, usecase.LogTypePlain, 200, 10, unboundedRecordLimit, "")
+	if err != nil {
+		t.Fatalf("new loop state: %v", err)
+	}
+	state.readState = tui.ReadStateRead
+	return state
+}
+
+func TestSignalScanCoversAStdioBurstThatLandsAfterTheFeedStarted(t *testing.T) {
+	state := newArrivingStdioLoopState(t, "")
+	if err := state.applySignalSpec("prop"); err != nil {
+		t.Fatalf("apply signal spec: %v", err)
+	}
+
+	// The feed opens the SOT while the stream has written nothing.
+	scanSignal(t, state)
+	if !state.signalScanning() {
+		t.Fatal("the scan ended on an empty SOT while the stream was still arriving")
+	}
+
+	// The whole burst lands, and nothing arrives after it.
+	appendLog(t, state.sourcePath, "prop=0xA status=0\nprop=0xA status=1\n")
+	state.pollSignal()
+	scanSignal(t, state)
+	state.flushSignal() // the tick that sees the burst only marks its progress
+	if !state.signalScanning() {
+		t.Fatal("the scan ended on the tick that the stream delivered lines to")
+	}
+	state.flushSignal() // the next tick finds no growth and settles the scan
+
+	rows := state.visibleLogLines()
+	if len(rows) != 1 || rows[0].RawLineNumber != 2 {
+		t.Fatalf("rows = %#v, want one key at raw line 2", rows)
+	}
+	if got := highlightedTexts(rows[0], usecase.SignalDiffColor); len(got) != 1 || got[0] != "1" {
+		t.Fatalf("highlighted %#v, want the changed status value only", got)
+	}
+}
+
+// TestSignalScanStaysOpenWhileTheStdioStreamKeepsGrowing is the large burst in
+// miniature. A scan that ends between two deliveries publishes the keys it has,
+// and the next flush then wipes their highlights, because those keys received
+// nothing since. Only a scan that spans the whole burst shows every change.
+func TestSignalScanStaysOpenWhileTheStdioStreamKeepsGrowing(t *testing.T) {
+	state := newArrivingStdioLoopState(t, "")
+	if err := state.applySignalSpec("prop"); err != nil {
+		t.Fatalf("apply signal spec: %v", err)
+	}
+	scanSignal(t, state)
+
+	for _, burst := range []string{
+		"prop=0xA status=0\nprop=0xA status=1\n",
+		"prop=0xB status=0\nprop=0xB status=1\n",
+	} {
+		appendLog(t, state.sourcePath, burst)
+		state.pollSignal()
+		scanSignal(t, state)
+		state.flushSignal() // a tick between two deliveries of the same burst
+		if !state.signalScanning() {
+			t.Fatalf("the scan ended while the stream was still delivering")
+		}
+	}
+	state.flushSignal() // the stream has stopped, so this tick settles the scan
+
+	rows := state.visibleLogLines()
+	if len(rows) != 2 {
+		t.Fatalf("rows = %d, want 2 keys", len(rows))
+	}
+	for i, row := range rows {
+		if got := highlightedTexts(row, usecase.SignalDiffColor); len(got) != 1 || got[0] != "1" {
+			t.Fatalf("row %d highlighted %#v, want the changed status value only", i, got)
+		}
+	}
+}
+
+// TestSignalScanWaitsForALateStdioDump covers `adb logcat -d`, which answers
+// after a pause. Silence must not settle a scan that has read nothing.
+func TestSignalScanWaitsForALateStdioDump(t *testing.T) {
+	state := newArrivingStdioLoopState(t, "")
+	if err := state.applySignalSpec("prop"); err != nil {
+		t.Fatalf("apply signal spec: %v", err)
+	}
+	scanSignal(t, state)
+
+	for range 4 { // four silent flush ticks
+		state.flushSignal()
+	}
+	if !state.signalScanning() {
+		t.Fatal("silence before the first line ended the scan")
+	}
+
+	appendLog(t, state.sourcePath, "prop=0xA status=0\nprop=0xA status=1\n")
+	state.pollSignal()
+	scanSignal(t, state)
+	state.flushSignal()
+	state.flushSignal()
+
+	rows := state.visibleLogLines()
+	if len(rows) != 1 {
+		t.Fatalf("rows = %d, want 1 key", len(rows))
+	}
+	if got := highlightedTexts(rows[0], usecase.SignalDiffColor); len(got) != 1 || got[0] != "1" {
+		t.Fatalf("highlighted %#v, want the changed status value only", got)
+	}
+}
+
+func TestTeaLoopStartupSignalHighlightsAStdioBurstThatLandsAfterInit(t *testing.T) {
+	state := newArrivingStdioLoopState(t, "")
+	state.applyStartupSignal("prop")
+	jobs := newSourceJobs(context.Background(), state.sourcePath)
+	t.Cleanup(jobs.Close)
+	model := teaLoopModel{ctx: context.Background(), state: state, jobs: jobs}
+
+	// Init starts the feed against the still empty SOT.
+	current := pumpSignal(t, model, model.Init(), func() bool {
+		return state.signalFeed != nil && !state.signalFeed.busy
+	})
+	if !state.signalScanning() {
+		t.Fatal("the startup scan ended on the empty stdio SOT")
+	}
+
+	appendLog(t, state.sourcePath, "prop=0xA status=0\nprop=0xA status=1\n")
+	current, cmd := current.Update(fileRefreshMsg{})
+	pumpSignal(t, current, cmd, func() bool {
+		current.Update(signalFlushMsg{}) // ticks settle the scan once it stops growing
+		return state.signalTable.Len() == 1
+	})
+
+	rows := state.visibleLogLines()
+	if got := highlightedTexts(rows[0], usecase.SignalDiffColor); len(got) != 1 || got[0] != "1" {
+		t.Fatalf("highlighted %#v, want the changed status value only", got)
+	}
+}
+
 func TestSignalScanRereadsOnlyTheAppendedLines(t *testing.T) {
 	state := newSignalLoopState(t, []string{
 		"prop=0xA status=0", "prop=0xA status=1", "prop=0xA status=2",
