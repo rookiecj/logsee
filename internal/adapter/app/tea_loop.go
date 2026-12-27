@@ -65,6 +65,7 @@ func runBubbleTeaLoop(ctx context.Context, session usecase.InputSession, sourceP
 		defer stream.cancel()
 	}
 	state.applyStartupSignal(signal)
+	defer state.dropSignalFeed()
 
 	jobs := newSourceJobs(ctx, sourcePath)
 	defer jobs.Close()
@@ -94,7 +95,27 @@ func runBubbleTeaLoop(ctx context.Context, session usecase.InputSession, sourceP
 	return nil
 }
 
+// withSignalJob adds the next signal scan job, if there is one, to cmd.
+func (m teaLoopModel) withSignalJob(cmd tea.Cmd) tea.Cmd {
+	if m.state == nil {
+		return cmd
+	}
+	job := m.state.signalJob(m.ctx)
+	if job == nil {
+		return cmd
+	}
+	scan := func() tea.Msg { return job() }
+	if cmd == nil {
+		return scan
+	}
+	return tea.Batch(cmd, scan)
+}
+
 func (m teaLoopModel) Init() tea.Cmd {
+	return m.withSignalJob(m.initCmd())
+}
+
+func (m teaLoopModel) initCmd() tea.Cmd {
 	if m.jobs != nil {
 		cmds := []tea.Cmd{waitSourceResult(m.jobs.results), waitFileRefresh(), waitSignalFlush()}
 		if m.stream != nil {
@@ -112,11 +133,25 @@ func (m teaLoopModel) Init() tea.Cmd {
 	)
 }
 
+// Update handles msg and then starts the signal scan job that it made due:
+// a key can enter signal mode, and a refresh can bring new lines.
 func (m teaLoopModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
-	// The tick needs no source access, so both refresh paths share it.
-	if _, ok := msg.(signalFlushMsg); ok {
+	switch msg.(type) {
+	case signalFlushMsg:
+		// The tick needs no source access, so it starts no scan job.
 		m.state.flushSignal()
 		return m, waitSignalFlush()
+	case fileRefreshMsg, streamRefreshMsg, streamDoneMsg:
+		m.state.pollSignal()
+	}
+	next, cmd := m.update(msg)
+	return next, m.withSignalJob(cmd)
+}
+
+func (m teaLoopModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if result, ok := msg.(signalResult); ok {
+		m.state.applySignalResult(result)
+		return m, nil
 	}
 	if m.jobs != nil {
 		return m.updateAsync(msg)

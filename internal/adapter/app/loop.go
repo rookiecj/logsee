@@ -93,8 +93,26 @@ func runInteractiveLoop(ctx context.Context, session usecase.InputSession, sourc
 	defer ticker.Stop()
 	signalTicker := time.NewTicker(signalFlushInterval)
 	defer signalTicker.Stop()
+	// Scan jobs run beside the loop and stop when it returns.
+	scanCtx, stopScans := context.WithCancel(ctx)
+	defer stopScans()
+	signalResults := make(chan signalResult)
 	for {
+		if job := state.signalJob(scanCtx); job != nil {
+			go func() {
+				result := job()
+				select {
+				case signalResults <- result:
+				case <-scanCtx.Done():
+				}
+			}()
+		}
 		select {
+		case result := <-signalResults:
+			state.applySignalResult(result)
+			if err := writeFrame(output, state.renderFrame()); err != nil {
+				return err
+			}
 		case <-signalTicker.C:
 			if state.signalActive() && !state.signalFreeze {
 				state.flushSignal()
@@ -103,6 +121,7 @@ func runInteractiveLoop(ctx context.Context, session usecase.InputSession, sourc
 				}
 			}
 		case <-ticker.C:
+			state.pollSignal()
 			changed, err := state.refreshFromSOT(ctx)
 			if err != nil {
 				return err
@@ -115,6 +134,7 @@ func runInteractiveLoop(ctx context.Context, session usecase.InputSession, sourc
 		case <-ctx.Done():
 			return ctx.Err()
 		case _, ok := <-refresh:
+			state.pollSignal()
 			if !ok {
 				refresh = nil
 				continue
@@ -129,6 +149,7 @@ func runInteractiveLoop(ctx context.Context, session usecase.InputSession, sourc
 				}
 			}
 		case err, ok := <-streamDone:
+			state.pollSignal()
 			streamDone = nil
 			refresh = nil
 			state.readState = tui.ReadStateEOF
@@ -471,6 +492,7 @@ func (s *loopState) clearSignalMode() {
 	if !s.signalActive() {
 		return
 	}
+	s.dropSignalFeed()
 	s.clearSignalKeyCapNotice()
 	s.navigation, s.logNavigation = s.logNavigation, nil
 	s.signalTable = nil
@@ -486,6 +508,7 @@ func (s *loopState) markSignalTableStale() {
 	if !s.signalActive() {
 		return
 	}
+	s.dropSignalFeed()
 	s.signalTable.Reset()
 	s.clearSignalKeyCapNotice()
 	s.signalRebuildPending = true

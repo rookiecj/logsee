@@ -235,6 +235,9 @@ func buildInitialFrame(ctx context.Context, session usecase.InputSession, source
 		return tui.Frame{}, err
 	}
 	state.applyStartupSignal(signal)
+	if err := state.scanSignalSource(ctx); err != nil {
+		return tui.Frame{}, fmt.Errorf("scan signal source: %w", err)
+	}
 	return state.renderFrame(), nil
 }
 
@@ -415,12 +418,15 @@ type loopState struct {
 	signalTable          *usecase.SignalTable
 	signalSpec           usecase.SignalSpec
 	signalFreeze         bool
-	signalRebuildPending bool // the table waits for records to be loaded
-	signalCapNotified    bool
-	logNavigation        *usecase.NavigationState
-	signalEditingText    string
-	signalCursor         int
-	signalError          string
+	signalRebuildPending bool        // the table waits for records to be loaded
+	signalFeed           *signalFeed // nil until the first scan job
+	// newSignalSource opens the source of the scan. nil means the file at sourcePath.
+	newSignalSource   func(path string) (signalLineSource, error)
+	signalCapNotified bool
+	logNavigation     *usecase.NavigationState
+	signalEditingText string
+	signalCursor      int
+	signalError       string
 }
 
 func (s *loopState) renderFrame() tui.Frame {
@@ -447,7 +453,7 @@ func (s *loopState) renderFrame() tui.Frame {
 		Status: tui.StatusModel{
 			CursorRawLine: cursorRawLine,
 			TotalRawLines: s.totalRawLines,
-			Counting:      s.counting,
+			Counting:      s.counting || s.signalScanning(),
 			InputMode:     tuiInputMode(s.session.Mode),
 			ReadState:     s.readState,
 			LogType:       s.logType,

@@ -2464,6 +2464,8 @@ func TestTeaLoopStartupSignalSurvivesAsyncSourceResults(t *testing.T) {
 	jobs := newSourceJobs(context.Background(), logPath)
 	defer jobs.Close()
 	model := teaLoopModel{ctx: context.Background(), state: state, jobs: jobs}
+	// Run the scan here; this test drives only the source results.
+	scanSignal(t, state)
 	model.submitSource()
 	settle := func() {
 		updated, _ := model.Update(<-jobs.results)
@@ -2484,6 +2486,7 @@ func TestTeaLoopStartupSignalSurvivesAsyncSourceResults(t *testing.T) {
 	// 필터가 바뀌면 새 소스 결과로 표를 다시 만든다.
 	state.filterEditingText = "prop:0xB"
 	state.applyFilterEditingText()
+	scanSignal(t, state)
 	model.submitSource()
 	settle()
 	if got, want := rawLines(state.visibleLogLines()), []int{2}; !reflect.DeepEqual(got, want) {

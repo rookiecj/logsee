@@ -2,10 +2,20 @@ package app
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"io"
+	"logsee/internal/adapter/filesystem"
+	"logsee/internal/adapter/tui"
+	"logsee/internal/port"
 	"logsee/internal/usecase"
 	"os"
+	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
 )
 
 func TestFilterReplacementDropsStaleResult(t *testing.T) {
@@ -76,5 +86,435 @@ func TestFileFollowRefreshesWithoutKey(t *testing.T) {
 	next = <-jobs.results
 	if next.Err != nil || !next.Replaced || next.Records[0].Text != "new" {
 		t.Fatalf("replacement result=%+v", next)
+	}
+}
+
+func kvLogLines(n int) []string {
+	lines := make([]string, n)
+	for i := range lines {
+		lines[i] = fmt.Sprintf("prop=0x%X status=%d", i%(n/10), i)
+	}
+	return lines
+}
+
+// distinctKeyLines gives every line its own key. A test list is 7 rows high, so
+// keys past row 7 are keys that the seed from the loaded window cannot have.
+func distinctKeyLines(n int) []string {
+	lines := make([]string, n)
+	for i := range lines {
+		lines[i] = fmt.Sprintf("prop=%d status=0", i)
+	}
+	return lines
+}
+
+func appendLog(t *testing.T, path, content string) {
+	t.Helper()
+	file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatalf("open log: %v", err)
+	}
+	defer file.Close()
+	if _, err := file.WriteString(content); err != nil {
+		t.Fatalf("append log: %v", err)
+	}
+}
+
+// countingLineSource counts the lines that the scan reads.
+type countingLineSource struct {
+	signalLineSource
+	read  *int
+	onRow func()
+}
+
+func (s countingLineSource) WalkLines(ctx context.Context, snap port.LogSnapshot, first, last int, visit func(int, string) error) error {
+	return s.signalLineSource.WalkLines(ctx, snap, first, last, func(n int, text string) error {
+		*s.read++
+		if s.onRow != nil {
+			s.onRow()
+		}
+		return visit(n, text)
+	})
+}
+
+func countSignalReads(t *testing.T, state *loopState, onRow func()) *int {
+	t.Helper()
+	read := new(int)
+	state.newSignalSource = func(path string) (signalLineSource, error) {
+		source, err := usecase.NewLogSource(filesystem.NewFileSource(path))
+		return countingLineSource{signalLineSource: source, read: read, onRow: onRow}, err
+	}
+	return read
+}
+
+func scanSignal(t *testing.T, state *loopState) {
+	t.Helper()
+	if err := state.scanSignalSource(context.Background()); err != nil {
+		t.Fatalf("scan: %v", err)
+	}
+}
+
+func TestSignalScanBuildsTableFromWholeFile(t *testing.T) {
+	last := "prop=0xA status=1 aux=2"
+	state := newSignalLoopState(t, []string{
+		"prop=0xA status=0 aux=1",
+		"prop=0xA status=0 aux=2",
+		last,
+	}, "prop")
+
+	scanSignal(t, state)
+
+	rows := state.visibleLogLines()
+	if len(rows) != 1 {
+		t.Fatalf("rows = %d, want 1", len(rows))
+	}
+	if rows[0].RawLineNumber != 3 {
+		t.Fatalf("raw line = %d, want 3", rows[0].RawLineNumber)
+	}
+	if len(rows[0].Highlights) != 1 {
+		t.Fatalf("highlights = %#v, want exactly 1 (status only)", rows[0].Highlights)
+	}
+	got := rows[0].Highlights[0]
+	if last[got.Start:got.End] != "1" {
+		t.Fatalf("highlighted %q, want %q", last[got.Start:got.End], "1")
+	}
+}
+
+func TestSignalScanReplacesTheOneScreenSeed(t *testing.T) {
+	state := newSignalLoopState(t, distinctKeyLines(30), "prop")
+	if got := state.signalTable.Len(); got >= 30 {
+		t.Fatalf("seeded Len() = %d, the fixture must exceed one screen", got)
+	}
+
+	scanSignal(t, state)
+
+	if got := state.signalTable.Len(); got != 30 {
+		t.Fatalf("Len() = %d, want 30", got)
+	}
+}
+
+func TestSignalScanAppliesActiveFilter(t *testing.T) {
+	state := newSignalLoopState(t, []string{
+		"prop=0xA keep=1", "prop=0xB keep=0",
+	}, "prop")
+	state.filterEditingText = "keep:1"
+	if !state.applyFilterEditingText() {
+		t.Fatalf("apply filter failed: %s", state.filterError)
+	}
+
+	scanSignal(t, state)
+
+	if got := state.signalTable.Len(); got != 1 {
+		t.Fatalf("Len() = %d, want 1 filtered key", got)
+	}
+}
+
+func TestSignalScanOnStdioSotReadsExistingLines(t *testing.T) {
+	// 20 keys on a 7-row list, so the seed alone cannot pass.
+	logPath := writeLoopLog(t, strings.Join(distinctKeyLines(20), "\n")+"\n")
+	state, err := newLoopState(context.Background(),
+		usecase.InputSession{Mode: usecase.InputModeStdio, SOTPath: logPath},
+		logPath, usecase.LogTypePlain, 200, 10, unboundedRecordLimit, "")
+	if err != nil {
+		t.Fatalf("new loop state: %v", err)
+	}
+	if err := state.applySignalSpec("prop"); err != nil {
+		t.Fatalf("apply signal spec: %v", err)
+	}
+
+	scanSignal(t, state)
+
+	if got := state.signalTable.Len(); got != 20 {
+		t.Fatalf("Len() = %d, want 20 keys from the existing SOT", got)
+	}
+}
+
+func TestSignalScanRereadsOnlyTheAppendedLines(t *testing.T) {
+	state := newSignalLoopState(t, []string{
+		"prop=0xA status=0", "prop=0xA status=1", "prop=0xA status=2",
+	}, "prop")
+	read := countSignalReads(t, state, nil)
+	scanSignal(t, state)
+	if *read != 3 {
+		t.Fatalf("first scan read %d lines, want 3", *read)
+	}
+
+	appendLog(t, state.sourcePath, "prop=0xA status=3\n")
+	*read = 0
+	scanSignal(t, state)
+
+	if *read != 1 {
+		t.Fatalf("second scan read %d lines, want 1", *read)
+	}
+	state.flushSignal()
+	rows := state.visibleLogLines()
+	if len(rows) != 1 || rows[0].RawLineNumber != 4 {
+		t.Fatalf("rows = %#v, want one key at raw line 4", rows)
+	}
+}
+
+func TestSignalScanWaitsForTheEndOfAGrowingLine(t *testing.T) {
+	state := newSignalLoopState(t, []string{"prop=0xAA status=0"}, "prop")
+	scanSignal(t, state)
+
+	appendLog(t, state.sourcePath, "prop=0xB")
+	scanSignal(t, state)
+	appendLog(t, state.sourcePath, "B status=1\n")
+	scanSignal(t, state)
+	state.flushSignal()
+
+	rows := state.visibleLogLines()
+	if len(rows) != 2 || rows[1].Text != "prop=0xBB status=1" {
+		t.Fatalf("rows = %#v, want 0xAA and the whole 0xBB line only", rows)
+	}
+}
+
+func TestSignalScanTakesAnUnterminatedLastLine(t *testing.T) {
+	path := writeLoopLog(t, "prop=0xA status=0\nprop=0xA status=1")
+	state, err := newLoopState(context.Background(),
+		usecase.InputSession{Mode: usecase.InputModeFile, SOTPath: path},
+		path, usecase.LogTypePlain, 200, 10, unboundedRecordLimit, "")
+	if err != nil {
+		t.Fatalf("new loop state: %v", err)
+	}
+	if err := state.applySignalSpec("prop"); err != nil {
+		t.Fatalf("apply signal spec: %v", err)
+	}
+	scanSignal(t, state)
+	highlighted := state.visibleLogLines()[0].Highlights
+
+	// The newline alone is no news, so the highlight must stay.
+	appendLog(t, path, "\n")
+	scanSignal(t, state)
+	state.flushSignal()
+
+	rows := state.visibleLogLines()
+	if rows[0].RawLineNumber != 2 || len(highlighted) != 1 || len(rows[0].Highlights) != 1 {
+		t.Fatalf("rows = %#v, first highlights = %#v", rows, highlighted)
+	}
+}
+
+func TestSignalScanStopsOnCancelledContext(t *testing.T) {
+	state := newSignalLoopState(t, kvLogLines(5000), "prop")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	if err := state.scanSignalSource(ctx); err == nil {
+		t.Fatal("scanSignalSource(cancelled ctx) = nil error, want context error")
+	}
+}
+
+func TestSignalScanStopsMidway(t *testing.T) {
+	state := newSignalLoopState(t, kvLogLines(5000), "prop")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var read *int
+	read = countSignalReads(t, state, func() {
+		if *read == 10 {
+			cancel()
+		}
+	})
+
+	err := state.scanSignalSource(ctx)
+
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	if *read > 11 {
+		t.Fatalf("read %d lines after cancel at 10", *read)
+	}
+}
+
+func TestSignalScanPublishesOnlyWhenCaughtUp(t *testing.T) {
+	state := newSignalLoopState(t, distinctKeyLines(signalScanBatch+10), "prop")
+	state.pollSignal()
+
+	state.applySignalResult(state.signalJob(context.Background())())
+	state.flushSignal() // the 250ms tick can arrive between two batches
+	if got := state.signalTable.Len(); got != 0 || !state.signalScanning() {
+		t.Fatalf("after one batch: Len() = %d, scanning = %v", got, state.signalScanning())
+	}
+	if text := tui.FrameText(state.renderFrame()); !strings.Contains(text, "/?") {
+		t.Fatalf("frame = %q, want the counting mark", text)
+	}
+
+	state.applySignalResult(state.signalJob(context.Background())())
+	if got := state.signalTable.Len(); got != signalMaxKeys || state.signalScanning() {
+		t.Fatalf("after all batches: Len() = %d, scanning = %v", got, state.signalScanning())
+	}
+	if job := state.signalJob(context.Background()); job != nil {
+		t.Fatal("a caught-up scan offers another job before the next refresh")
+	}
+}
+
+func TestSignalScanDropsAResultFromBeforeAFilterChange(t *testing.T) {
+	state := newSignalLoopState(t, []string{"prop=0xA keep=1", "prop=0xB keep=0"}, "prop")
+	state.pollSignal()
+	stale := state.signalJob(context.Background())()
+
+	state.filterEditingText = "keep:1"
+	state.applyFilterEditingText()
+	state.pollSignal()
+	job := state.signalJob(context.Background())
+	state.applySignalResult(stale)
+	state.applySignalResult(job())
+
+	if got := state.signalTable.Len(); got != 1 {
+		t.Fatalf("Len() = %d, want 1 filtered key", got)
+	}
+}
+
+// pumpSignal runs the commands of the model and feeds scan results back until
+// done reports true.
+func pumpSignal(t *testing.T, model tea.Model, cmd tea.Cmd, done func() bool) tea.Model {
+	t.Helper()
+	for round := 0; round < 5 && !done(); round++ {
+		var next []tea.Cmd
+		for _, msg := range batchMessages(cmd) {
+			if result, ok := msg.(signalResult); ok {
+				var c tea.Cmd
+				model, c = model.Update(result)
+				next = append(next, c)
+			}
+		}
+		cmd = tea.Batch(next...)
+	}
+	if !done() {
+		t.Fatal("the commands of the model never completed the signal scan")
+	}
+	return model
+}
+
+func teaSignalModel(t *testing.T, spec string) teaLoopModel {
+	t.Helper()
+	state := newPlainLoopState(t, distinctKeyLines(30))
+	state.applyStartupSignal(spec)
+	jobs := newSourceJobs(context.Background(), state.sourcePath)
+	t.Cleanup(jobs.Close)
+	return teaLoopModel{ctx: context.Background(), state: state, jobs: jobs}
+}
+
+func TestTeaLoopStartupSignalScansAndFollowsAppends(t *testing.T) {
+	model := teaSignalModel(t, "prop")
+	state := model.state
+	current := pumpSignal(t, model, model.Init(), func() bool { return state.signalTable.Len() == 30 })
+
+	appendLog(t, state.sourcePath, "prop=99 status=0\n")
+	current, cmd := current.Update(fileRefreshMsg{})
+	current = pumpSignal(t, current, cmd, func() bool {
+		current.Update(signalFlushMsg{})
+		return state.signalTable.Len() == 31
+	})
+}
+
+func TestTeaLoopSignalEntryStartsTheScan(t *testing.T) {
+	model := teaSignalModel(t, "")
+	var current tea.Model = model
+	var cmd tea.Cmd
+	for _, key := range []tea.KeyMsg{
+		{Type: tea.KeyRunes, Runes: []rune("s")},
+		{Type: tea.KeyRunes, Runes: []rune("prop")},
+		{Type: tea.KeyEnter},
+	} {
+		// submitSource needs a live job runner, so keep the source side idle.
+		current, cmd = current.Update(key)
+	}
+
+	pumpSignal(t, current, cmd, func() bool { return model.state.signalKeys() == 30 })
+}
+
+func TestInitialFrameScansTheWholeSource(t *testing.T) {
+	path := writeLoopLog(t, strings.Join(distinctKeyLines(30), "\n")+"\n")
+	frame, err := buildInitialFrame(context.Background(),
+		usecase.InputSession{Mode: usecase.InputModeFile, SOTPath: path},
+		path, usecase.LogTypePlain, 200, 10, t.TempDir(), "prop")
+	if err != nil {
+		t.Fatalf("build frame: %v", err)
+	}
+	if text := tui.FrameText(frame); !strings.Contains(text, "keys:30") {
+		t.Fatalf("frame = %q, want keys:30", text)
+	}
+}
+
+type lockedBuffer struct {
+	mu      sync.Mutex
+	builder strings.Builder
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.builder.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.builder.String()
+}
+
+func TestInteractiveLoopScansInTheBackground(t *testing.T) {
+	path := writeLoopLog(t, strings.Join(distinctKeyLines(30), "\n")+"\n")
+	keys, keyWriter := io.Pipe()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	output := &lockedBuffer{}
+	done := make(chan error, 1)
+	go func() {
+		done <- runInteractiveLoop(ctx,
+			usecase.InputSession{Mode: usecase.InputModeFile, SOTPath: path},
+			path, usecase.LogTypePlain, 200, 10, keys, output, nil, nil, t.TempDir(), "prop")
+	}()
+
+	for !strings.Contains(output.String(), "keys:30") {
+		select {
+		case <-ctx.Done():
+			t.Fatal("the loop never showed keys:30")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	keyWriter.Close()
+	if err := <-done; err != nil {
+		t.Fatalf("loop: %v", err)
+	}
+}
+
+// A running stream publishes bytes that can end inside a line. Even the first
+// scan must wait for the rest of that line.
+func TestSignalScanWaitsForAStreamingLine(t *testing.T) {
+	outPath := writeLoopLog(t, "")
+	session, sourcePath, closeInput, err := openInputSession(usecase.InputRequest{OutPath: outPath})
+	if err != nil {
+		t.Fatalf("open stdio session: %v", err)
+	}
+	defer closeInput()
+	input, writer := io.Pipe()
+	stream := startStdioStream(context.Background(), session, input)
+	defer func() { _ = stream.stop() }()
+	defer writer.Close()
+
+	const published = "prop=0xAA status=0\nprop=0xB"
+	if _, err := io.WriteString(writer, published); err != nil {
+		t.Fatalf("write stdin: %v", err)
+	}
+	deadline := time.After(5 * time.Second)
+	for session.Progress().PublishedBytes < int64(len(published)) {
+		select {
+		case <-deadline:
+			t.Fatalf("published %d bytes", session.Progress().PublishedBytes)
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	state, err := newLoopState(context.Background(), session, sourcePath, usecase.LogTypePlain, 200, 10, unboundedRecordLimit, t.TempDir())
+	if err != nil {
+		t.Fatalf("new loop state: %v", err)
+	}
+	if err := state.applySignalSpec("prop"); err != nil {
+		t.Fatalf("apply signal spec: %v", err)
+	}
+
+	scanSignal(t, state)
+
+	if got := state.signalTable.Len(); got != 1 {
+		t.Fatalf("Len() = %d, want 1: the unfinished line must not make a key", got)
 	}
 }

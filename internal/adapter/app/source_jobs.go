@@ -348,3 +348,229 @@ func (s snapshotLines) WalkLines(ctx context.Context, first, last int, visit fun
 	return s.source.WalkLines(ctx, s.snapshot, first, last, visit)
 }
 func sourceJobCanceled(err error) bool { return errors.Is(err, context.Canceled) }
+
+// signalScanBatch bounds the lines that one signal scan job reads, so that the
+// UI applies a large source in steps.
+const signalScanBatch = 4096
+
+const signalScanErrorPrefix = "signal scan: "
+
+type signalLineSource interface {
+	Refresh(context.Context, port.LogSnapshot) (int, error)
+	WalkLines(context.Context, port.LogSnapshot, int, int, func(int, string) error) error
+}
+
+// signalFeed tracks how far the source has been fed into the signal table. One
+// job at a time uses source. The UI loop owns every other field.
+type signalFeed struct {
+	source  signalLineSource
+	logType usecase.LogType // type that the active filter was compiled for
+	next    int             // first raw line that is not applied as a complete line
+	partial string          // applied text of line next while it had no newline
+
+	scanning, due, busy bool
+	cancel              context.CancelFunc
+}
+
+type signalRequest struct {
+	feed     *signalFeed
+	source   signalLineSource
+	path     string
+	session  usecase.InputSession
+	filter   usecase.CompiledFilter
+	next     int
+	partial  string
+	scanning bool
+}
+
+type signalResult struct {
+	feed    *signalFeed
+	records []usecase.OutputLogRecord
+	next    int
+	partial string
+	more    bool // complete lines remain after next
+	err     error
+}
+
+// scanSignalLines reads at most signalScanBatch lines from req.next and returns
+// the ones that pass the filter.
+func scanSignalLines(ctx context.Context, req signalRequest) (result signalResult) {
+	result = signalResult{feed: req.feed, next: req.next, partial: req.partial}
+	if result.err = ctx.Err(); result.err != nil {
+		return
+	}
+	size, err := readableSize(req.session, req.path)
+	if err != nil {
+		result.err = err
+		return
+	}
+	snapshot := port.LogSnapshot{Generation: 1, ByteLimit: size}
+	total, err := req.source.Refresh(ctx, snapshot)
+	if err != nil {
+		result.err = err
+		return
+	}
+	unterminated, err := lacksFinalNewline(req.path, size)
+	if err != nil {
+		result.err = err
+		return
+	}
+	// A line without a newline may still be growing, and half a key would make
+	// its own row. Only the scan of existing lines takes it, because a file that
+	// no longer grows must show its last line.
+	end := total
+	growing := req.session.Mode == usecase.InputModeStdio && !req.session.Progress().EOF
+	if unterminated && (!req.scanning || growing) {
+		end--
+	}
+	stop := min(end, req.next+signalScanBatch-1)
+	if stop < req.next {
+		return
+	}
+	last := ""
+	result.err = req.source.WalkLines(ctx, snapshot, req.next, stop, func(n int, text string) error {
+		last = text
+		applied := n == req.next && req.partial != "" && text == req.partial
+		if !applied && req.filter.Match(text) {
+			result.records = append(result.records, usecase.OutputLogRecord{RawLineNumber: n, Text: text})
+		}
+		return nil
+	})
+	if unterminated && stop == total {
+		result.next, result.partial = total, last
+	} else {
+		result.next, result.partial = stop+1, ""
+	}
+	result.more = stop < end
+	return
+}
+
+func lacksFinalNewline(path string, size int64) (bool, error) {
+	if size <= 0 {
+		return false, nil
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return false, fmt.Errorf("open rendered SOT: %w", err)
+	}
+	defer file.Close()
+	var last [1]byte
+	if _, err := file.ReadAt(last[:], size-1); err != nil {
+		return false, fmt.Errorf("read rendered SOT: %w", err)
+	}
+	return last[0] != '\n', nil
+}
+
+// pollSignal marks that the source may have new lines.
+func (s *loopState) pollSignal() {
+	if s.signalFeed != nil {
+		s.signalFeed.due = true
+	}
+}
+
+// signalJob returns the next scan job, or nil when there is nothing to do. The
+// first job after signal mode starts, or after the table went stale, rebuilds
+// the table from the first line. The caller passes the result to
+// applySignalResult.
+func (s *loopState) signalJob(ctx context.Context) func() signalResult {
+	if !s.signalActive() {
+		return nil
+	}
+	// A level filter means something else once the log type is known.
+	if s.signalFeed != nil && s.signalFeed.logType != s.logType && s.filterText != "" {
+		s.dropSignalFeed()
+	}
+	if s.signalFeed == nil && !s.startSignalFeed() {
+		return nil
+	}
+	feed := s.signalFeed
+	if !feed.due || feed.busy {
+		return nil
+	}
+	feed.due, feed.busy = false, true
+	ctx, feed.cancel = context.WithCancel(ctx)
+	cancel := feed.cancel
+	request := signalRequest{feed: feed, source: feed.source, path: s.sourcePath, session: s.session, filter: s.filter, next: feed.next, partial: feed.partial, scanning: feed.scanning}
+	return func() signalResult {
+		defer cancel()
+		return scanSignalLines(ctx, request)
+	}
+}
+
+func (s *loopState) startSignalFeed() bool {
+	open := s.newSignalSource
+	if open == nil {
+		open = func(path string) (signalLineSource, error) {
+			return usecase.NewLogSource(filesystem.NewFileSource(path))
+		}
+	}
+	source, err := open(s.sourcePath)
+	if err != nil {
+		s.setPersistentRuntimeMessage(signalScanErrorPrefix + err.Error())
+		return false
+	}
+	s.signalFeed = &signalFeed{source: source, logType: s.logType, next: 1, scanning: true, due: true}
+	// The scan replaces whatever was seeded from the loaded window.
+	s.signalRebuildPending = false
+	s.clearSignalKeyCapNotice()
+	s.signalTable.Reset()
+	s.signalTable.BeginScan()
+	s.navigation.SetOutputCount(0)
+	return true
+}
+
+func (s *loopState) dropSignalFeed() {
+	if s.signalFeed != nil && s.signalFeed.cancel != nil {
+		s.signalFeed.cancel()
+	}
+	s.signalFeed = nil
+}
+
+func (s *loopState) signalScanning() bool {
+	return s.signalFeed != nil && s.signalFeed.scanning
+}
+
+// applySignalResult feeds the records of a job into the table. It ignores a job
+// of a feed that has been dropped.
+func (s *loopState) applySignalResult(result signalResult) {
+	feed := s.signalFeed
+	if feed == nil || result.feed != feed {
+		return
+	}
+	feed.busy = false
+	if result.err != nil {
+		// The next refresh retries from the same line.
+		if !sourceJobCanceled(result.err) {
+			s.setPersistentRuntimeMessage(signalScanErrorPrefix + result.err.Error())
+		}
+		return
+	}
+	if strings.HasPrefix(s.runtimeMessage, signalScanErrorPrefix) {
+		s.setPersistentRuntimeMessage("")
+	}
+	for _, record := range result.records {
+		s.signalTable.Apply(record)
+	}
+	feed.next, feed.partial = result.next, result.partial
+	feed.due = feed.due || result.more
+	if feed.scanning && !result.more {
+		feed.scanning = false
+		s.signalTable.EndScan()
+		s.navigation.SetOutputCount(s.signalTable.Len())
+	}
+	s.noteSignalKeyCap()
+}
+
+// scanSignalSource feeds every line that has not been applied yet, and returns
+// when the table has caught up with the source.
+func (s *loopState) scanSignalSource(ctx context.Context) error {
+	s.pollSignal()
+	for job := s.signalJob(ctx); job != nil; job = s.signalJob(ctx) {
+		result := job()
+		s.applySignalResult(result)
+		if result.err != nil {
+			return result.err
+		}
+	}
+	return nil
+}
