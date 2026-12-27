@@ -2,6 +2,8 @@ package usecase
 
 import (
 	"fmt"
+	"reflect"
+	"strconv"
 	"testing"
 )
 
@@ -66,5 +68,37 @@ func TestRecordChannelHistory_UpdatesLast(t *testing.T) {
 	}
 	if len(got.History) != 2 || got.History[0] != "new" {
 		t.Fatalf("history = %#v, want [new old]", got.History)
+	}
+}
+
+func TestInputHistorySnapshotKeepsSignalChannelSeparate(t *testing.T) {
+	snapshot := InputHistorySnapshot{}
+	snapshot.Signal = RecordChannelHistory(snapshot.Signal, "prop -time_ns")
+	snapshot.Signal = RecordChannelHistory(snapshot.Signal, "event")
+
+	if snapshot.Signal.Last != "event" {
+		t.Fatalf("Signal.Last = %q, want %q", snapshot.Signal.Last, "event")
+	}
+	if len(snapshot.Filter.History) != 0 || len(snapshot.Search.History) != 0 {
+		t.Fatal("signal entries must not leak into filter or search history")
+	}
+}
+
+func TestInputHistorySignalChannelCapsAtMaxEntries(t *testing.T) {
+	var channel InputChannelHistory
+	for i := 0; i < MaxInputHistoryEntries+5; i++ {
+		channel = RecordChannelHistory(channel, "spec"+strconv.Itoa(i))
+	}
+	// 개수만 보면 처음 10개를 남기거나 하나도 안 남겨도 통과한다. 어느 10개인지 본다.
+	if got := len(channel.History); got != MaxInputHistoryEntries {
+		t.Fatalf("history = %d entries, want exactly %d", got, MaxInputHistoryEntries)
+	}
+	// RecordHistoryEntry 는 새 값을 앞에 붙이고 앞 10개로 자른다. 최신이 먼저다.
+	var want []string
+	for i := MaxInputHistoryEntries + 4; i >= 5; i-- {
+		want = append(want, "spec"+strconv.Itoa(i))
+	}
+	if !reflect.DeepEqual(channel.History, want) {
+		t.Fatalf("history = %#v, want the most recent entries newest first %#v", channel.History, want)
 	}
 }

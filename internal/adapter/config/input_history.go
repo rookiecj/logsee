@@ -12,6 +12,7 @@ import (
 type persistedInputHistory struct {
 	Filter persistedChannelHistory `json:"filter"`
 	Search persistedChannelHistory `json:"search"`
+	Signal persistedChannelHistory `json:"signal"`
 }
 
 type persistedChannelHistory struct {
@@ -45,6 +46,10 @@ func LoadInputHistory(path string) (usecase.InputHistorySnapshot, error) {
 			Last:    persisted.Search.Last,
 			History: append([]string(nil), persisted.Search.History...),
 		},
+		Signal: usecase.InputChannelHistory{
+			Last:    persisted.Signal.Last,
+			History: append([]string(nil), persisted.Signal.History...),
+		},
 	}, nil
 }
 
@@ -57,6 +62,10 @@ func SaveInputHistory(path string, snapshot usecase.InputHistorySnapshot) error 
 		Search: persistedChannelHistory{
 			Last:    snapshot.Search.Last,
 			History: append([]string(nil), snapshot.Search.History...),
+		},
+		Signal: persistedChannelHistory{
+			Last:    snapshot.Signal.Last,
+			History: append([]string(nil), snapshot.Signal.History...),
 		},
 	}
 	data, err := json.MarshalIndent(persisted, "", "  ")

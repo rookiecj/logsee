@@ -2,6 +2,7 @@ package config
 
 import (
 	"path/filepath"
+	"reflect"
 	"testing"
 
 	"logsee/internal/usecase"
@@ -56,5 +57,27 @@ func TestLoadInputHistory_MissingFileReturnsEmpty(t *testing.T) {
 	// Then: snapshot is empty
 	if got.Filter.Last != "" || len(got.Filter.History) != 0 {
 		t.Fatalf("filter = %#v, want empty", got.Filter)
+	}
+}
+
+func TestInputHistoryRoundTripsSignalChannel(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "input_history.json")
+	want := usecase.InputHistorySnapshot{
+		Signal: usecase.InputChannelHistory{
+			Last:    "prop,client_id -time_ns",
+			History: []string{"prop,client_id -time_ns", "event"},
+		},
+	}
+
+	if err := SaveInputHistory(path, want); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	got, err := LoadInputHistory(path)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+
+	if !reflect.DeepEqual(got.Signal, want.Signal) {
+		t.Fatalf("Signal = %#v, want %#v", got.Signal, want.Signal)
 	}
 }

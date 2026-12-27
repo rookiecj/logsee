@@ -8,10 +8,11 @@ type InputChannelHistory struct {
 	History []string
 }
 
-// InputHistorySnapshot is the in-memory shape of persisted filter/search history.
+// InputHistorySnapshot is the in-memory shape of persisted filter/search/signal history.
 type InputHistorySnapshot struct {
 	Filter InputChannelHistory
 	Search InputChannelHistory
+	Signal InputChannelHistory
 }
 
 // RecordHistoryEntry inserts value at the front, removes duplicates, and caps length.
