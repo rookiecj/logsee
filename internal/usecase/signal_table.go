@@ -15,10 +15,10 @@ type SignalRow struct {
 	Highlights []HighlightRange
 }
 
-// SignalTableOptions configures a SignalTable. MaxKeys is the row cap.
+// SignalTableOptions configures a SignalTable.
 type SignalTableOptions struct {
 	Spec    SignalSpec
-	MaxKeys int
+	MaxKeys int // row cap; 0 or less rejects every key, so the caller must set it
 }
 
 // SignalTable holds one row per key, in the order the keys first arrived. It

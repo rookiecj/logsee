@@ -1,6 +1,9 @@
 package usecase
 
-import "testing"
+import (
+	"reflect"
+	"testing"
+)
 
 func newTestSignalTable(t *testing.T, input string) *SignalTable {
 	t.Helper()
@@ -69,8 +72,17 @@ func TestSignalTableFlushAccumulatesEveryChangeSinceLastFlush(t *testing.T) {
 	table.Flush()
 
 	// baseline 은 마지막 flush 시점의 값이다. status 와 aux 가 둘 다 강조되어야 한다.
-	if got := len(table.Rows()[0].Highlights); got != 2 {
-		t.Fatalf("highlights = %d, want 2 accumulated", got)
+	// 개수만 세면 엉뚱한 구간을 덮는 강조도 통과한다. 덮은 글자를 확인한다.
+	row := table.Rows()[0]
+	if len(row.Highlights) != 2 {
+		t.Fatalf("highlights = %#v, want 2 accumulated", row.Highlights)
+	}
+	var covered []string
+	for _, highlight := range row.Highlights {
+		covered = append(covered, row.Record.Text[highlight.Start:highlight.End])
+	}
+	if want := []string{"1", "9"}; !reflect.DeepEqual(covered, want) {
+		t.Fatalf("highlighted %#v, want %#v (status then aux)", covered, want)
 	}
 }
 
@@ -80,7 +92,9 @@ func TestSignalTableKeepsFirstArrivalRowOrder(t *testing.T) {
 	table.Apply(OutputLogRecord{RawLineNumber: 1, Text: "prop=0xA status=0"})
 	table.Apply(OutputLogRecord{RawLineNumber: 2, Text: "prop=0xB status=0"})
 	table.Flush()
-	table.Apply(OutputLogRecord{RawLineNumber: 3, Text: "prop=0xA status=1"})
+	// 두 번째로 도착한 키를 갱신한다. 첫 번째를 갱신하면 "갱신한 행을 맨 앞으로
+	// 옮긴다"는 버그가 테스트를 통과해 버린다.
+	table.Apply(OutputLogRecord{RawLineNumber: 3, Text: "prop=0xB status=1"})
 	table.Flush()
 
 	rows := table.Rows()
@@ -89,8 +103,23 @@ func TestSignalTableKeepsFirstArrivalRowOrder(t *testing.T) {
 	}
 	spec, _ := ParseSignalSpec("prop", false)
 	firstA, _ := spec.RowKey("prop=0xA")
-	if rows[0].Key != firstA {
-		t.Fatalf("rows[0].Key = %q, want the first arrived key %q", rows[0].Key, firstA)
+	secondB, _ := spec.RowKey("prop=0xB")
+	if rows[0].Key != firstA || rows[1].Key != secondB {
+		t.Fatalf("row order = [%q %q], want [%q %q]", rows[0].Key, rows[1].Key, firstA, secondB)
+	}
+}
+
+func TestSignalTableDropsHighlightForFieldThatDisappeared(t *testing.T) {
+	table := newTestSignalTable(t, "prop")
+
+	table.Apply(OutputLogRecord{RawLineNumber: 1, Text: "prop=0xA status=0 aux=1"})
+	table.Flush()
+	// aux 가 사라졌고 status 는 그대로다. 사라진 필드로 구간을 만들면 안 된다.
+	table.Apply(OutputLogRecord{RawLineNumber: 2, Text: "prop=0xA status=0"})
+	table.Flush()
+
+	if got := table.Rows()[0].Highlights; len(got) != 0 {
+		t.Fatalf("highlights = %#v, want none", got)
 	}
 }
 
