@@ -69,6 +69,51 @@ func TestHelpViewportLinesScrollChangesVisibleBody(t *testing.T) {
 	}
 }
 
+func TestHelpModalBindsSignalKeysToTheirActions(t *testing.T) {
+	lines := helpContentLines()
+
+	// 한 글자 키를 Contains 로 찾으면 아무것도 고정하지 못한다. "signal" 에 이미
+	// "s" 가 들어 있어 조건이 Contains(line, "signal") 하나로 줄어든다. 그래서
+	// 기존 help 표기 그대로 키와 동작을 붙여서 고정한다 ("Bookmarks: m toggle line" 형식).
+	var signalLine string
+	for _, line := range lines {
+		if strings.HasPrefix(line, "Signal: ") {
+			signalLine = line
+			break
+		}
+	}
+	if signalLine == "" {
+		t.Fatal("help has no Signal line")
+	}
+	// 선택이 freeze 를 요구한다는 것도 여기서 알려야 한다. 상태바 `msg` 는 폭
+	// 약 160칸부터 보이므로, 80~120칸에서 Space 를 눌러 아무 일도 안 일어나면
+	// 화면 어디에도 이유가 없다. help 가 그 유일한 설명 자리다.
+	for _, want := range []string{"s open", "f freeze", "selection and copy need freeze"} {
+		if !strings.Contains(signalLine, want) {
+			t.Fatalf("Signal help line %q does not bind %q", signalLine, want)
+		}
+	}
+}
+
+func TestHelpModalShowsSignalInputSyntax(t *testing.T) {
+	if !strings.Contains(strings.Join(helpContentLines(), "\n"), "prop,client_id -time_ns") {
+		t.Fatal("help must show the signal input syntax example")
+	}
+}
+
+// 화면은 각 줄을 폭에서 자른다. helpContentLines 만 보면 80칸 밖으로 밀려
+// 보이지 않는 설명도 통과한다.
+func TestHelpModalKeepsSignalHelpVisibleAt80Columns(t *testing.T) {
+	content := strings.Join(HelpViewportLines(0, 24, 80), "\n")
+	for _, want := range []string{
+		"s open", "f freeze", "selection and copy need freeze", "prop,client_id -time_ns",
+	} {
+		if !strings.Contains(content, want) {
+			t.Fatalf("80-column help does not show %q: %q", want, content)
+		}
+	}
+}
+
 func countFrameLines(frame Frame) int {
 	return strings.Count(FrameText(frame), "\n")
 }

@@ -12,6 +12,8 @@ func helpContentLines() []string {
 		"Bookmarks: m toggle line; 1-9 jump to visible bookmark slot",
 		"Wrap: w toggle; h/l scroll log body left/right when wrap is off",
 		"Selection: Shift+Up/Down/Home/End extend range; Space pick line; c copy",
+		"Signal: s open; f freeze on/off; Esc leave; selection and copy need freeze",
+		"Signal input: key fields, then -excluded, e.g. prop,client_id -time_ns",
 		"Modes: Esc pops search/selection stack; help open Esc closes help only",
 		"Help: F1 from any focus; ? from log list; Esc/F1/? close help",
 		"Quit: q on log list; Ctrl+C anywhere",

@@ -2784,3 +2784,23 @@ func TestLoopSignalModeSelectionKeysReportWhileNotFrozen(t *testing.T) {
 		}
 	}
 }
+
+func TestLoopSignalModeShiftSelectionAccumulatesAcrossDirectionChange(t *testing.T) {
+	state := newSignalLoopState(t, []string{
+		"prop=0xA v=1", "prop=0xB v=1", "prop=0xC v=1",
+	}, "prop")
+	state.toggleSignalFreeze()
+
+	state.extendSignalSelection(usecase.NavigationMoveDown)
+	state.extendSignalSelection(usecase.NavigationMoveDown)
+	state.extendSignalSelection(usecase.NavigationMoveUp)
+
+	// 커서는 2행으로 돌아왔지만 3행은 선택에 남는다. 쌓이는 동작이고, 남은 행은
+	// 화면에 선택 표시로 보인다. 줄어드는 구현으로 바꾸면 이 단언이 실패한다.
+	if got := state.selection.PickedCount(); got != 3 {
+		t.Fatalf("PickedCount() = %d, want 3 (picks accumulate, they do not shrink)", got)
+	}
+	if got := state.navigation.CursorOutputIndex(); got != 1 {
+		t.Fatalf("CursorOutputIndex() = %d, want 1 (the last step moved back up)", got)
+	}
+}
