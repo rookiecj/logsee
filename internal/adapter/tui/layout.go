@@ -124,6 +124,7 @@ type RenderModel struct {
 	HistoryPickerScrollOffset int
 	SignalInputOpen           bool
 	SignalInput               TextInputModel
+	SignalNoticeOpen          bool
 	Wrap                      bool
 
 	HorizontalOffset int
@@ -173,6 +174,9 @@ func RenderFrame(model RenderModel) Frame {
 	} else if model.SignalInputOpen {
 		listZone.HelpOverlay = true
 		listZone.Lines = RenderSignalInputOverlay(model.SignalInput, model.Width, listHeight)
+	} else if model.SignalNoticeOpen {
+		listZone.HelpOverlay = true
+		listZone.Lines = RenderSignalNoticeOverlay(model.Width, listHeight)
 	} else {
 		visibleLogs := visualLogModels(model.Logs, listHeight, model.Width, model.Wrap, model.HorizontalOffset)
 		listZone.Lines = formatLogLines(visibleLogs, listHeight)

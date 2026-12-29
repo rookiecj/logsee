@@ -340,6 +340,7 @@ const (
 	loopFocusFilterInput
 	loopFocusSearchInput
 	loopFocusSignalInput
+	loopFocusSignalNotice // read only; Esc closes it
 )
 
 type loopMode int
@@ -450,6 +451,7 @@ func (s *loopState) renderFrame() tui.Frame {
 		HistoryPickerScrollOffset: s.historyPickerScroll,
 		SignalInputOpen:           s.focus == loopFocusSignalInput,
 		SignalInput:               tui.TextInputModel{Text: s.signalEditingText, Error: s.signalError, Editing: true, CursorPos: s.signalCursor},
+		SignalNoticeOpen:          s.focus == loopFocusSignalNotice,
 		Wrap:                      s.wrap,
 		HorizontalOffset:          s.horizontalOffset,
 		Status: tui.StatusModel{

@@ -2324,22 +2324,78 @@ func TestLoopSignalKeyAppliesFieldsAndKeepsKeyFields(t *testing.T) {
 	}
 }
 
-func TestLoopSignalKeyWithModeOffSaysKeysComeFromTheCommandLine(t *testing.T) {
-	state := newPlainLoopState(t, []string{"prop=0xA status=0"})
-	// The ordinary 80 column case: the statusbar drops a message that does not fit.
-	state.resize(80, 10)
+// The state that hid this notice in the statusbar: adb, live stdin, following,
+// a five digit line number, 80 columns.
+func TestLoopSignalKeyWithModeOffOpensANoticeOverlay(t *testing.T) {
+	lines := make([]string, 10000)
+	for i := range lines {
+		lines[i] = "03-17 16:13:38.811  1702  2395 D vhal: prop=0xAA status=0"
+	}
+	logPath := writeLoopLog(t, strings.Join(lines, "\n")+"\n")
+	state, err := newLoopState(context.Background(),
+		usecase.InputSession{Mode: usecase.InputModeStdio, SOTPath: logPath},
+		logPath, usecase.LogTypeADB, 80, 10, unboundedRecordLimit, "")
+	if err != nil {
+		t.Fatalf("new loop state: %v", err)
+	}
+	state.readState = tui.ReadStateRead
+	typeLoopKeys(state, "G")
+	if _, err := state.refreshFromSOT(context.Background()); err != nil {
+		t.Fatalf("refresh: %v", err)
+	}
 
-	state.handleLogListInput(context.Background(), loopInput{event: loopEventSignalInput, text: "s"})
+	before := state.renderFrame()
+	// Without log rows here, the comparison after Esc would prove nothing.
+	if got := zoneLines(t, before, tui.ZoneLogList); !strings.Contains(got, "vhal") {
+		t.Fatalf("precondition: log zone = %q, want log rows", got)
+	}
+	status := zoneLines(t, before, tui.ZoneStatusbar)
+	for _, want := range []string{"lines:10000/10000", "in:stdio:read", "type:adb", "follow:on"} {
+		if !strings.Contains(status, want) {
+			t.Fatalf("precondition: statusbar %q lacks %q", status, want)
+		}
+	}
 
-	if state.signalActive() || state.focus != loopFocusLogList {
-		t.Fatalf("active = %v, focus = %v, want off and no input", state.signalActive(), state.focus)
+	typeLoopKeys(state, "s")
+
+	frame := state.renderFrame()
+	if got := zoneLines(t, frame, tui.ZoneLogList); !strings.Contains(got, "--signal-mode") {
+		t.Fatalf("log zone = %q, want the notice naming --signal-mode", got)
 	}
-	if frame := tui.FrameText(state.renderFrame()); !strings.Contains(frame, "msg:CLI keys") {
-		t.Fatalf("frame = %q, want the pointer in the statusbar", frame)
+	// One event, one channel.
+	if got := zoneLines(t, frame, tui.ZoneStatusbar); got != status {
+		t.Fatalf("statusbar = %q, want it unchanged from %q", got, status)
 	}
-	if !state.runtimeMessageTransient {
-		t.Fatal("the pointer must expire")
+	// The bar alone cannot show a second channel here: in this state it drops
+	// the message it is given, which is how the notice came to be hidden.
+	if state.runtimeMessage != "" {
+		t.Fatalf("message = %q, want none for this event", state.runtimeMessage)
 	}
+	if state.signalActive() {
+		t.Fatal("s must leave signal mode off")
+	}
+
+	// Nothing is typed into the notice.
+	typeLoopKeys(state, "prop\n")
+	if state.signalActive() || state.signalEditingText != "" {
+		t.Fatalf("active = %v, text = %q, want the notice to take no input", state.signalActive(), state.signalEditingText)
+	}
+
+	state.handleInput(context.Background(), eventLoopInput(loopEventEsc))
+	if got, want := zoneLines(t, state.renderFrame(), tui.ZoneLogList), zoneLines(t, before, tui.ZoneLogList); got != want {
+		t.Fatalf("log zone after Esc = %q, want %q", got, want)
+	}
+}
+
+func zoneLines(t *testing.T, frame tui.Frame, name tui.ZoneName) string {
+	t.Helper()
+	for _, zone := range frame.Zones {
+		if zone.Name == name {
+			return strings.Join(zone.Lines, "\n")
+		}
+	}
+	t.Fatalf("frame has no zone %q", name)
+	return ""
 }
 
 func TestSignalFlushIntervalIs250ms(t *testing.T) {

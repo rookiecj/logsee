@@ -289,6 +289,8 @@ func (s *loopState) handleInput(ctx context.Context, input loopInput) (bool, boo
 		return s.handleSearchInput(input), false
 	case loopFocusSignalInput:
 		return s.handleSignalInput(input), false
+	case loopFocusSignalNotice:
+		return s.handleSignalNotice(input), false
 	default:
 		return s.handleLogListInput(ctx, input)
 	}
@@ -428,11 +430,26 @@ func (s *loopState) handleSignalInput(input loopInput) bool {
 	return true
 }
 
+// handleSignalNotice takes no input. Esc closes the notice and help stays
+// reachable, as from any focus.
+func (s *loopState) handleSignalNotice(input loopInput) bool {
+	switch input.event {
+	case loopEventEsc:
+		s.focus = loopFocusLogList
+	case loopEventHelpToggle:
+		s.openHelp()
+	default:
+		return false
+	}
+	return true
+}
+
 // openSignalInput opens the field list input. Key fields come from the command
-// line only, so with signal mode off there is no spec for a field list.
+// line only, so with signal mode off there is no spec for a field list and a
+// notice opens instead.
 func (s *loopState) openSignalInput() {
 	if !s.signalActive() {
-		s.setTransientRuntimeMessage(signalModeOffMessage)
+		s.focus = loopFocusSignalNotice
 		return
 	}
 	s.clearSelectionMode()
@@ -453,10 +470,6 @@ const (
 	// signalMaxKeys caps the signal rows (design spec 7.6).
 	signalMaxKeys       = 2000
 	signalKeyCapMessage = "signal key limit reached; new keys are ignored"
-	// Key fields come from the command line. The flag name is left out because
-	// the statusbar drops a message that does not fit, and at 80 columns a
-	// small file leaves 13 characters and a 10,000 line file 9.
-	signalModeOffMessage = "CLI keys"
 )
 
 func (s *loopState) signalActive() bool {
