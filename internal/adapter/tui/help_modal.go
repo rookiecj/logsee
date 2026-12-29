@@ -5,7 +5,7 @@ import "strings"
 func helpContentLines() []string {
 	return []string{
 		"Movement: j/k, Up/Down, PageUp/PageDown, Ctrl+F/Ctrl+B, Home/End",
-		"Follow: G last line + follow on; k/Up/PgUp move up stops follow; n/p search stops follow",
+		"Follow: G last line + follow on; k/Up/PgUp, n/p search stop follow",
 		"Search match: n/p or Ctrl+N/Ctrl+P next/previous match line",
 		"Filter: : open; Enter apply; Esc cancel edit; Down history",
 		"Search: / open; Enter apply; Esc cancel edit; Down history; Up to filter",

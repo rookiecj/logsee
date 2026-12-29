@@ -118,3 +118,33 @@ func TestHelpModalKeepsSignalHelpVisibleAt80Columns(t *testing.T) {
 func countFrameLines(frame Frame) int {
 	return strings.Count(FrameText(frame), "\n")
 }
+
+// 80 columns is the minimum supported width (PRD 7.0). The screen cuts a longer
+// line with no marker, so every help line is compared with its uncut rendering.
+func TestHelpModalShowsEveryLineWholeAt80Columns(t *testing.T) {
+	height := len(helpContentLines()) + 2
+	at80 := HelpViewportLines(0, height, 80)
+	uncut := HelpViewportLines(0, height, 400)
+
+	// The first and last rows are the title rule and the scroll status.
+	for i := 1; i < len(at80)-1; i++ {
+		if at80[i] != uncut[i] {
+			t.Errorf("row %d is cut at 80 columns: %q, whole line %q", i, at80[i], uncut[i])
+		}
+	}
+}
+
+// Shortening the Follow line must not drop what turns follow off.
+func TestHelpModalSaysWhatStopsFollowAt80Columns(t *testing.T) {
+	var follow string
+	for _, line := range HelpViewportLines(0, len(helpContentLines())+2, 80) {
+		if strings.HasPrefix(line, "Follow:") {
+			follow = line
+		}
+	}
+	for _, want := range []string{"k/Up/PgUp", "n/p", "stop follow"} {
+		if !strings.Contains(follow, want) {
+			t.Fatalf("Follow line at 80 columns = %q, want %q", follow, want)
+		}
+	}
+}
