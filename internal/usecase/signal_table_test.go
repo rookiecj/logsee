@@ -299,6 +299,31 @@ func TestSignalTableBurstInsideOneIntervalDiffsTheFirstArrival(t *testing.T) {
 	}
 }
 
+// A burst that lands before the key has ever been flushed must show the change
+// between its last two records, as a forward scan does. Pinning the comparison
+// to the key's first record reports "unchanged" for a value that changed twice:
+// here state leaves idle and comes back, which the first record cannot see.
+func TestSignalTableBurstBeforeTheFirstFlushDiffsTheLastTwoRecords(t *testing.T) {
+	table := newTestSignalTable(t, "prop")
+
+	for i, text := range []string{
+		"prop=0xA state=idle seq=1",
+		"prop=0xA state=busy seq=2",
+		"prop=0xA state=idle seq=3",
+	} {
+		table.Apply(OutputLogRecord{RawLineNumber: i + 1, Text: text})
+	}
+	table.Flush()
+
+	rows := table.Rows()
+	if len(rows) != 1 || rows[0].Record.RawLineNumber != 3 {
+		t.Fatalf("rows = %#v, want one row holding raw line 3", rows)
+	}
+	if got, want := coveredSignalText(rows[0]), []string{"idle", "3"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("highlighted %#v, want %#v: the change between records 2 and 3", got, want)
+	}
+}
+
 // Once a key has a baseline, the comparison base is the last flush, not the
 // previous arrival, so everything that changed inside the interval shows at once
 // (PRD.md 7.9). Only a key's first baseline comes from an arrival.

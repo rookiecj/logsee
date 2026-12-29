@@ -38,6 +38,7 @@ type signalEntry struct {
 	row         SignalRow // row.Record is the baseline if hasBaseline
 	latest      OutputLogRecord
 	hasBaseline bool
+	published   bool // a flush has shown this key at least once
 	pending     bool // a record arrived for this key since its last flush
 }
 
@@ -53,12 +54,14 @@ func (t *SignalTable) SetLogType(logType LogType) {
 }
 
 // Apply records the latest line of its key without changing Rows. A line with no
-// row key is skipped, and at MaxKeys a new key is rejected. The previous record
-// of the key becomes its baseline during a scan, and also when the key has no
-// baseline yet: a key's first record has nothing to compare against, so the next
-// one is its comparison, whether it arrives during the scan or inside the first
-// flush interval. Past that first baseline the comparison base is the last
-// flush, so everything that changed inside an interval shows at once.
+// row key is skipped, and at MaxKeys a new key is rejected. Each arrival pushes
+// the baseline to the record before it until a flush has shown the key, so the
+// key's first appearance reports the change between its last two records. That
+// is what a forward scan does, and a key that arrives as a burst before any
+// flush needs the same treatment: comparing against its first record instead
+// would report "unchanged" for a value that left and came back. Once a flush has
+// shown the key the base is that flush, so everything that changed inside an
+// interval shows at once.
 func (t *SignalTable) Apply(record OutputLogRecord) {
 	key, ok := t.options.Spec.RowKey(record.Text)
 	if !ok {
@@ -66,7 +69,7 @@ func (t *SignalTable) Apply(record OutputLogRecord) {
 	}
 	if i, ok := t.index[key]; ok {
 		entry := &t.entries[i]
-		if t.scanning || !entry.hasBaseline {
+		if t.scanning || !entry.published {
 			entry.row.Record = entry.latest
 			entry.hasBaseline = true
 		}
@@ -104,7 +107,7 @@ func (t *SignalTable) Flush() {
 			entry.row.Highlights = t.diff(entry.row.Record.Text, entry.latest.Text)
 		}
 		entry.row.Record = entry.latest
-		entry.hasBaseline = true
+		entry.hasBaseline, entry.published = true, true
 	}
 	t.flushed = len(t.entries)
 }

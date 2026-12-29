@@ -255,17 +255,20 @@ func TestSignalScanCoversAStdioBurstThatLandsAfterTheFeedStarted(t *testing.T) {
 	// ends with nothing applied. The burst then lands in the live phase.
 	scanSignal(t, state)
 
-	appendLog(t, state.sourcePath, "prop=0xA status=0\nprop=0xA status=1\n")
+	// Three records, so the comparison pair is visible: state leaves idle and
+	// comes back, which only the last two records can show.
+	appendLog(t, state.sourcePath, "prop=0xA state=idle seq=1\nprop=0xA state=busy seq=2\nprop=0xA state=idle seq=3\n")
 	state.pollSignal()
 	scanSignal(t, state)
 	state.flushSignal()
 
 	rows := state.visibleLogLines()
-	if len(rows) != 1 || rows[0].RawLineNumber != 2 {
-		t.Fatalf("rows = %#v, want one key at raw line 2", rows)
+	if len(rows) != 1 || rows[0].RawLineNumber != 3 {
+		t.Fatalf("rows = %#v, want one key at raw line 3", rows)
 	}
-	if got := highlightedTexts(rows[0], usecase.SignalDiffColor); len(got) != 1 || got[0] != "1" {
-		t.Fatalf("highlighted %#v, want the changed status value only", got)
+	want := []string{"idle", "3"}
+	if got := highlightedTexts(rows[0], usecase.SignalDiffColor); !reflect.DeepEqual(got, want) {
+		t.Fatalf("highlighted %#v, want %#v: the change between records 2 and 3", got, want)
 	}
 }
 
@@ -316,17 +319,18 @@ func TestSignalScanCoversAFileThatWasEmptyWhenTheTableWasBuilt(t *testing.T) {
 
 	scanSignal(t, state)
 
-	appendLog(t, path, "prop=0xA status=0\nprop=0xA status=1\n")
+	appendLog(t, path, "prop=0xA state=idle seq=1\nprop=0xA state=busy seq=2\nprop=0xA state=idle seq=3\n")
 	state.pollSignal()
 	scanSignal(t, state)
 	state.flushSignal()
 
 	rows := state.visibleLogLines()
-	if len(rows) != 1 || rows[0].RawLineNumber != 2 {
-		t.Fatalf("rows = %#v, want one key at raw line 2", rows)
+	if len(rows) != 1 || rows[0].RawLineNumber != 3 {
+		t.Fatalf("rows = %#v, want one key at raw line 3", rows)
 	}
-	if got := highlightedTexts(rows[0], usecase.SignalDiffColor); len(got) != 1 || got[0] != "1" {
-		t.Fatalf("highlighted %#v, want the changed status value only", got)
+	want := []string{"idle", "3"}
+	if got := highlightedTexts(rows[0], usecase.SignalDiffColor); !reflect.DeepEqual(got, want) {
+		t.Fatalf("highlighted %#v, want %#v: the change between records 2 and 3", got, want)
 	}
 }
 
