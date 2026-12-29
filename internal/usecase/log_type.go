@@ -233,7 +233,7 @@ var (
 	adbModernLevelPattern = regexp.MustCompile(`^(?:\d{4}-)?\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d+\s+\d+\s+\d+\s+([VDIWEF])\s+`)
 	adbLegacyLevelPattern = regexp.MustCompile(`^([VDIWEF])/[^:]+:\s+`)
 	// `-v time`. logcat pads the pid to five columns, which keeps a line such
-	// as "... I/O error (5): retry" out.
+	// as "12-30 10:00:00.000 D/tag(5): retry" out.
 	adbTimeLevelPattern       = regexp.MustCompile(`^(?:\d{4}-)?\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d+\s+([VDIWEF])/.*?\([ \d]{4,}\d\):\s*`)
 	kernelBracketLevelPattern = regexp.MustCompile(`^\[[\s\d.]+\]\s+([A-Z]+):`)
 
