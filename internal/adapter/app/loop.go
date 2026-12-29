@@ -526,6 +526,7 @@ func (s *loopState) seedPendingSignalTable() bool {
 		return false
 	}
 	s.signalRebuildPending = false
+	s.signalTable.SetLogType(s.logType)
 	s.signalTable.BeginScan()
 	for _, record := range s.records {
 		s.signalTable.Apply(record)

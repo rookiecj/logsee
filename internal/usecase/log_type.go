@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"slices"
 )
 
 type LogType string
@@ -133,6 +134,23 @@ func ExtractLogLevel(logType LogType, line string) (string, bool) {
 	return "", false
 }
 
+// logPrefixEnd returns the byte offset where the line prefix of logType ends,
+// or 0 when line has none.
+func logPrefixEnd(logType LogType, line string) int {
+	for _, pattern := range logPrefixPatterns[logType] {
+		if match := pattern.FindStringIndex(line); match != nil {
+			return match[1]
+		}
+	}
+	return 0
+}
+
+// SameSignalPrefix reports whether signal mode reads the same part of every line
+// under both log types.
+func SameSignalPrefix(a, b LogType) bool {
+	return slices.Equal(logPrefixPatterns[a], logPrefixPatterns[b])
+}
+
 func validateLogTypeConfig(config LogTypeConfig) error {
 	if !isValidLogTypeMode(config.Default, true) {
 		return fmt.Errorf("invalid log type default %q: want auto, plain, adb, or kernel", config.Default)
@@ -213,4 +231,10 @@ var (
 	adbModernLevelPattern     = regexp.MustCompile(`^\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d+\s+\d+\s+\d+\s+([VDIWEF])\s+`)
 	adbLegacyLevelPattern     = regexp.MustCompile(`^([VDIWEF])/[^:]+:\s+`)
 	kernelBracketLevelPattern = regexp.MustCompile(`^\[[\s\d.]+\]\s+([A-Z]+):`)
+
+	// logPrefixPatterns lists, per log type, the patterns that match the line
+	// prefix signal mode does not read. A pattern must be anchored with ^.
+	logPrefixPatterns = map[LogType][]*regexp.Regexp{
+		LogTypeADB: {adbModernLevelPattern, adbLegacyLevelPattern},
+	}
 )

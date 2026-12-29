@@ -10,6 +10,7 @@ import (
 	"logsee/internal/port"
 	"logsee/internal/usecase"
 	"os"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -795,5 +796,52 @@ func TestSignalScanTakesTheLastLineWhenTheStreamEnds(t *testing.T) {
 	rows := state.visibleLogLines()
 	if len(rows) != 2 || rows[1].Text != tail {
 		t.Fatalf("rows after EOF = %#v, want the last line as a second key", rows)
+	}
+}
+
+// A stdio stream has the type auto until enough lines have arrived, so signal
+// mode can start before the type is known. The rows read until then must be read
+// again when it resolves to adb.
+func TestSignalRescansWhenLogTypeResolvesToADB(t *testing.T) {
+	first := "03-17 16:13:38.811  1702  2395 D vhal:  prop=0xAA cid=3"
+	second := "03-17 16:13:39.811  1702  2395 D vhal:  prop=0xAA cid=4"
+	state := newPlainLoopState(t, []string{first, second})
+	state.logType = usecase.LogTypeAuto
+	if err := state.applySignalSpec("prop"); err != nil {
+		t.Fatalf("apply signal spec: %v", err)
+	}
+	scanSignal(t, state)
+
+	state.logType = usecase.LogTypeADB
+	scanSignal(t, state)
+
+	rows := state.visibleLogLines()
+	if len(rows) != 1 {
+		t.Fatalf("rows = %#v, want 1", rows)
+	}
+	if got, want := highlightedTexts(rows[0], usecase.SignalDiffColor), []string{"4"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("highlighted %q, want %q", got, want)
+	}
+}
+
+// The rows seeded from the loaded records, before the first scan, skip the
+// prefix too.
+func TestSignalSeedSkipsADBPrefix(t *testing.T) {
+	state := newPlainLoopState(t, []string{
+		"03-17 16:13:38.811  1702  2395 D vhal:  prop=0xAA cid=3",
+		"03-17 16:13:39.811  1702  2395 D vhal:  prop=0xAA cid=4",
+	})
+	state.logType = usecase.LogTypeADB
+
+	if err := state.applySignalSpec("prop"); err != nil {
+		t.Fatalf("apply signal spec: %v", err)
+	}
+
+	rows := state.visibleLogLines()
+	if len(rows) != 1 {
+		t.Fatalf("rows = %#v, want 1", rows)
+	}
+	if got, want := highlightedTexts(rows[0], usecase.SignalDiffColor), []string{"4"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("highlighted %q, want %q", got, want)
 	}
 }

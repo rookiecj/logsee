@@ -138,3 +138,92 @@ func TestSignalSpecIgnoreCaseFoldsKeyValuesAndExclusions(t *testing.T) {
 		t.Fatalf("pairs = %#v, want none", pairs)
 	}
 }
+
+func TestSignalTableIgnoresADBTimestampChange(t *testing.T) {
+	cases := []struct {
+		name, first, second string
+		want                []string // highlighted text
+	}{
+		{
+			name:   "modern, only the prefix changed",
+			first:  "03-17 16:13:38.811  1702  2395 D vhal:  layer=x prop=0xAA cid=3",
+			second: "03-17 17:00:39.811  1800  2500 D audio: layer=x prop=0xAA cid=3",
+		},
+		{
+			name:   "modern, one payload field changed",
+			first:  "03-17 16:13:38.811  1702  2395 D vhal:  layer=x prop=0xAA cid=3",
+			second: "03-17 16:13:39.811  1702  2395 D vhal:  layer=x prop=0xAA cid=4",
+			want:   []string{"4"},
+		},
+		{
+			name:   "legacy, one payload field changed",
+			first:  "D/vhal: temp:30 prop=0xAA",
+			second: "D/vhal: temp:31 prop=0xAA",
+			want:   []string{"31"},
+		},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			table := newTestSignalTable(t, "prop")
+			table.SetLogType(LogTypeADB)
+
+			table.Apply(OutputLogRecord{RawLineNumber: 1, Text: tt.first})
+			table.Flush()
+			table.Apply(OutputLogRecord{RawLineNumber: 2, Text: tt.second})
+			table.Flush()
+
+			rows := table.Rows()
+			if len(rows) != 1 {
+				t.Fatalf("len(rows) = %d, want 1", len(rows))
+			}
+			var got []string
+			for _, highlight := range rows[0].Highlights {
+				got = append(got, tt.second[highlight.Start:highlight.End])
+			}
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Fatalf("highlighted %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// A key field inside the prefix is not a parse error: the spec is read before
+// the log type is known. It only finds nothing on adb input.
+func TestSignalSpecPrefixKeyFieldMakesNoRowOnADB(t *testing.T) {
+	spec, err := ParseSignalSpec("16", false)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	line := "03-17 16:13:38.811  1702  2395 D vhal:  layer=x prop=0xAA cid=3"
+
+	if key, ok := spec.WithLogType(LogTypeADB).RowKey(line); ok {
+		t.Fatalf("adb RowKey = %q, want no row", key)
+	}
+	if key, ok := spec.WithLogType(LogTypePlain).RowKey(line); !ok || key != "13:38.811" {
+		t.Fatalf("plain RowKey = %q, %v, want the hour pair", key, ok)
+	}
+}
+
+func TestSignalSpecKeepsEveryPairWithoutADBType(t *testing.T) {
+	cases := []struct {
+		logType LogType
+		line    string
+		want    []string
+	}{
+		{LogTypePlain, "03-17 16:13:38.811  1702  2395 D vhal:  prop=0xAA", []string{"16", "prop"}},
+		{LogTypeKernel, "[ 12.345] ERR: cpu prop=0xAA", []string{"ERR", "prop"}},
+	}
+	spec, err := ParseSignalSpec("unused", false)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	for _, tt := range cases {
+		var got []string
+		for _, pair := range spec.WithLogType(tt.logType).ComparablePairs(tt.line) {
+			got = append(got, pair.Key)
+		}
+		if !reflect.DeepEqual(got, tt.want) {
+			t.Fatalf("%s: keys = %q, want %q", tt.logType, got, tt.want)
+		}
+	}
+}

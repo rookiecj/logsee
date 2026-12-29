@@ -364,7 +364,7 @@ type signalLineSource interface {
 // job at a time uses source. The UI loop owns every other field.
 type signalFeed struct {
 	source  signalLineSource
-	logType usecase.LogType // type that the active filter was compiled for
+	logType usecase.LogType // type that the filter and the table were set for
 	next    int             // first raw line that is not applied as a complete line
 	partial string          // applied text of line next while it had no newline
 
@@ -479,8 +479,10 @@ func (s *loopState) signalJob(ctx context.Context) func() signalResult {
 	if !s.signalActive() {
 		return nil
 	}
-	// A level filter means something else once the log type is known.
-	if s.signalFeed != nil && s.signalFeed.logType != s.logType && s.filterText != "" {
+	// A level filter means something else once the log type is known, and so do
+	// the rows if the type has a prefix that they must not read.
+	if s.signalFeed != nil && s.signalFeed.logType != s.logType &&
+		(s.filterText != "" || !usecase.SameSignalPrefix(s.signalFeed.logType, s.logType)) {
 		s.dropSignalFeed()
 	}
 	if s.signalFeed == nil && !s.startSignalFeed() {
@@ -517,6 +519,7 @@ func (s *loopState) startSignalFeed() bool {
 	s.signalRebuildPending = false
 	s.clearSignalKeyCapNotice()
 	s.signalTable.Reset()
+	s.signalTable.SetLogType(s.logType)
 	s.signalTable.BeginScan()
 	s.navigation.SetOutputCount(0)
 	return true

@@ -375,3 +375,52 @@ func TestExtractKVPairsSkipsWhitespaceAfterSeparatorSoBareKeySwallowsNextToken(t
 		t.Fatalf("pair = %#v, want client_id=3", pairs[0])
 	}
 }
+
+const (
+	adbModernLine = "03-17 16:13:38.811  1702  2395 D vhal:  layer=x prop=0xAA cid=3"
+)
+
+func TestSignalExtractionSkipsADBPrefix(t *testing.T) {
+	cases := []struct {
+		name, line, prefix string
+		want               []string // key=value of the pairs outside the prefix
+	}{
+		{"modern", adbModernLine, "03-17 16:13:38.811  1702  2395 D ", []string{"layer=x", "prop=0xAA", "cid=3"}},
+		// The tag belongs to the legacy prefix. It must not take the first
+		// payload pair with it.
+		{"legacy", "D/vhal: temp:30 cid=3", "D/vhal: ", []string{"temp=30", "cid=3"}},
+	}
+	spec, err := ParseSignalSpec("unused", false)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	spec = spec.WithLogType(LogTypeADB)
+
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			var got []string
+			for _, pair := range spec.ComparablePairs(tt.line) {
+				if pair.ValueStart < len(tt.prefix) {
+					t.Errorf("pair %q starts at %d, inside the %d byte prefix", pair.Key, pair.ValueStart, len(tt.prefix))
+				}
+				if slice := tt.line[pair.ValueStart:pair.ValueEnd]; slice != pair.Value {
+					t.Errorf("slice %q != value %q", slice, pair.Value)
+				}
+				got = append(got, pair.Key+"="+pair.Value)
+			}
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Fatalf("pairs = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// The prefix exclusion belongs to signal mode. The filter reads "16:13:38.811"
+// as the tag 16 and must still find it in the prefix.
+func TestFilterStillMatchesADBTimestampValue(t *testing.T) {
+	filter := mustCompileFilter(t, "16:13:38.811", FilterOptions{LogType: LogTypeADB})
+
+	if !filter.Match(adbModernLine) {
+		t.Fatalf("filter did not match the timestamp of %q", adbModernLine)
+	}
+}

@@ -46,6 +46,12 @@ func NewSignalTable(options SignalTableOptions) *SignalTable {
 	return &SignalTable{options: options, index: map[string]int{}}
 }
 
+// SetLogType sets the resolved type of the input. Keys and highlights depend on
+// it, so call it only on a table with no records.
+func (t *SignalTable) SetLogType(logType LogType) {
+	t.options.Spec = t.options.Spec.WithLogType(logType)
+}
+
 // Apply records the latest line of its key without changing Rows. A line with no
 // row key is skipped, and at MaxKeys a new key is rejected. The previous record
 // of the key becomes its baseline during a scan, and also when the key has no

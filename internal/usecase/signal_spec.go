@@ -13,6 +13,7 @@ type SignalSpec struct {
 	keyFields  []string
 	excluded   []string
 	ignoreCase bool
+	logType    LogType // resolved type of the input; its prefix is not read
 }
 
 // ParseSignalSpec parses input such as "prop,client_id -time_ns": a comma
@@ -56,6 +57,12 @@ func ParseSignalSpec(input string, ignoreCase bool) (SignalSpec, error) {
 	return spec, nil
 }
 
+// WithLogType returns s for input of the resolved type logType.
+func (s SignalSpec) WithLogType(logType LogType) SignalSpec {
+	s.logType = logType
+	return s
+}
+
 // IsZero reports whether s holds no spec.
 func (s SignalSpec) IsZero() bool {
 	return len(s.keyFields) == 0
@@ -78,7 +85,7 @@ func (s SignalSpec) RowKey(line string) (string, bool) {
 	if s.IsZero() {
 		return "", false
 	}
-	pairs := ExtractKVPairs(line)
+	pairs := s.pairs(line)
 	values := make([]string, 0, len(s.keyFields))
 	for _, field := range s.keyFields {
 		i := slices.IndexFunc(pairs, func(pair KVPair) bool {
@@ -96,9 +103,22 @@ func (s SignalSpec) RowKey(line string) (string, bool) {
 // ComparablePairs returns the pairs of line that are neither key fields nor
 // excluded fields.
 func (s SignalSpec) ComparablePairs(line string) []KVPair {
-	return slices.DeleteFunc(ExtractKVPairs(line), func(pair KVPair) bool {
+	return slices.DeleteFunc(s.pairs(line), func(pair KVPair) bool {
 		return s.hasField(s.keyFields, pair.Key) || s.hasField(s.excluded, pair.Key)
 	})
+}
+
+// pairs returns the KV pairs after the log prefix of line, with offsets into
+// line. The prefix is cut off before the scan: a legacy adb tag would otherwise
+// take the first payload pair as its value.
+func (s SignalSpec) pairs(line string) []KVPair {
+	start := logPrefixEnd(s.logType, line)
+	pairs := ExtractKVPairs(line[start:])
+	for i := range pairs {
+		pairs[i].ValueStart += start
+		pairs[i].ValueEnd += start
+	}
+	return pairs
 }
 
 func (s SignalSpec) hasField(fields []string, name string) bool {
