@@ -16,7 +16,13 @@ func RenderSignalNoticeOverlay(width, height int) []string {
 	if height <= 0 {
 		return nil
 	}
-	lines := append([]string{historyOverlayTitleLine("SIGNAL MODE", width)}, signalNoticeLines...)
+	var lines []string
+	// Rows are cut from the end, so the title is left out when it would cost a
+	// notice line. Alone it names the mode without saying that it is off.
+	if height > len(signalNoticeLines) {
+		lines = append(lines, historyOverlayTitleLine("SIGNAL MODE", width))
+	}
+	lines = append(lines, signalNoticeLines...)
 	for len(lines) < height {
 		lines = append(lines, strings.Repeat(" ", width))
 	}

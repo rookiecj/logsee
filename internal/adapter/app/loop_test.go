@@ -2387,6 +2387,24 @@ func TestLoopSignalKeyWithModeOffOpensANoticeOverlay(t *testing.T) {
 	}
 }
 
+// At terminal height 4 the log list holds one row. It must still say what s did.
+func TestLoopSignalNoticeFitsAOneRowLogList(t *testing.T) {
+	logPath := writeLoopLog(t, "prop=0xA status=0\n")
+	state, err := newLoopState(context.Background(),
+		usecase.InputSession{Mode: usecase.InputModeFile, SOTPath: logPath},
+		logPath, usecase.LogTypePlain, 80, 4, unboundedRecordLimit, "")
+	if err != nil {
+		t.Fatalf("new loop state: %v", err)
+	}
+
+	typeLoopKeys(state, "s")
+
+	got := zoneLines(t, state.renderFrame(), tui.ZoneLogList)
+	if !strings.Contains(got, "off") || !strings.Contains(got, "--signal-mode") {
+		t.Fatalf("log zone = %q, want one row saying the mode is off and naming --signal-mode", got)
+	}
+}
+
 func zoneLines(t *testing.T, frame tui.Frame, name tui.ZoneName) string {
 	t.Helper()
 	for _, zone := range frame.Zones {
