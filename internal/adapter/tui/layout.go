@@ -436,7 +436,11 @@ func styleHighlightedText(text string, ranges []usecase.HighlightRange, base lip
 		if r.Start > pos {
 			builder.WriteString(base.Render(text[pos:r.Start]))
 		}
-		builder.WriteString(searchHighlightStyle(r.Color, base).Render(text[r.Start:r.End]))
+		style := searchHighlightStyle(r.Color, base)
+		if r.Color == usecase.SignalDiffColor {
+			style = signalHighlightStyle(r.Age, base)
+		}
+		builder.WriteString(style.Render(text[r.Start:r.End]))
 		pos = r.End
 	}
 	if pos < len(text) {
@@ -482,8 +486,6 @@ var searchHighlightBackgrounds = map[string]string{
 	"orange":  "214",
 	"purple":  "129",
 	"pink":    "213",
-
-	usecase.SignalDiffColor: "30", // teal; no search color uses it
 }
 
 func searchHighlightStyle(color string, base lipgloss.Style) lipgloss.Style {
@@ -504,6 +506,23 @@ func searchHighlightStyle(color string, base lipgloss.Style) lipgloss.Style {
 	}
 	return base.
 		Background(lipgloss.Color(background)).
+		Foreground(lipgloss.Color(foreground))
+}
+
+// signalFadeBackgrounds is the diff highlight by age: teal that weakens into the
+// dark grey of the terminal background. No search color uses any of them.
+var signalFadeBackgrounds = [usecase.SignalFadeSteps]string{"44", "37", "30", "23", "238", "237", "235", "234"}
+
+// signalHighlightStyle returns the style of a diff highlight of the given age.
+// The grey steps need light text to stay readable.
+func signalHighlightStyle(age int, base lipgloss.Style) lipgloss.Style {
+	age = min(max(age, 0), usecase.SignalFadeSteps-1)
+	foreground := "0"
+	if age >= 3 {
+		foreground = "255"
+	}
+	return base.
+		Background(lipgloss.Color(signalFadeBackgrounds[age])).
 		Foreground(lipgloss.Color(foreground))
 }
 
@@ -992,6 +1011,7 @@ func intersectHighlightRanges(ranges []usecase.HighlightRange, start int, end in
 			Start: r.Start - start,
 			End:   r.End - start,
 			Color: r.Color,
+			Age:   r.Age,
 		})
 	}
 	return intersections

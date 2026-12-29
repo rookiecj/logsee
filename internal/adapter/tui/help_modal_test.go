@@ -153,7 +153,7 @@ func TestHelpModalSaysWhatStopsFollowAt80Columns(t *testing.T) {
 // EPIC-034: a highlighted value can equal the one shown before, so the help has
 // to say what a highlight means.
 func TestHelpModalSaysWhatASignalHighlightMeans(t *testing.T) {
-	want := "Signal highlight: field changed since its last refresh, even if changed back"
+	want := "Signal highlight: field changed in the last 2s (fades), even if changed back"
 	got := strings.Join(HelpViewportLines(0, len(helpContentLines())+2, 80), "\n")
 	if !strings.Contains(got, want) {
 		t.Fatalf("help at 80 columns lacks %q:\n%s", want, got)

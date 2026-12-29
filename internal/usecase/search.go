@@ -35,6 +35,7 @@ type HighlightRange struct {
 	Start int
 	End   int
 	Color string
+	Age   int // refreshes since a fading highlight was new; 0 is full strength
 }
 
 type SearchState struct {
@@ -309,11 +310,11 @@ func ResolveHighlightRanges(ranges []HighlightRange) []HighlightRange {
 			continue
 		}
 		next := events[i].pos
-		color := ranges[(*h)[0]].Color
-		if len(out) > 0 && out[len(out)-1].End == pos && out[len(out)-1].Color == color {
+		color, age := ranges[(*h)[0]].Color, ranges[(*h)[0]].Age
+		if len(out) > 0 && out[len(out)-1].End == pos && out[len(out)-1].Color == color && out[len(out)-1].Age == age {
 			out[len(out)-1].End = next
 		} else {
-			out = append(out, HighlightRange{pos, next, color})
+			out = append(out, HighlightRange{Start: pos, End: next, Color: color, Age: age})
 		}
 	}
 	return out

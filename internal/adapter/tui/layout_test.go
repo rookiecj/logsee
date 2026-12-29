@@ -1114,13 +1114,15 @@ func TestStyledLogLineUsesDistinctStyleForSignalDiffColor(t *testing.T) {
 		t.Fatal("signal diff highlight must render differently from the default search highlight")
 	}
 
-	background := searchHighlightStyle(usecase.SignalDiffColor, logListStyle).GetBackground()
-	if background == searchHighlightStyle("", logListStyle).GetBackground() {
-		t.Fatal("signal diff background must differ from the default search background")
-	}
-	for _, name := range usecase.SearchColorNames {
-		if background == searchHighlightStyle(name, logListStyle).GetBackground() {
-			t.Fatalf("signal diff background must differ from search color %q", name)
+	for age := range usecase.SignalFadeSteps {
+		background := signalHighlightStyle(age, logListStyle).GetBackground()
+		if background == searchHighlightStyle("", logListStyle).GetBackground() {
+			t.Fatalf("age %d: signal diff background must differ from the default search background", age)
+		}
+		for _, name := range usecase.SearchColorNames {
+			if background == searchHighlightStyle(name, logListStyle).GetBackground() {
+				t.Fatalf("age %d: signal diff background must differ from search color %q", age, name)
+			}
 		}
 	}
 }
@@ -1180,5 +1182,24 @@ func TestBuildStatusbarKeepsFreezeByDroppingOutputPath(t *testing.T) {
 	// 핵심: out 을 버려서 freeze 를 남긴다. 반대로 되면 `f` 를 눌러도 화면이 그대로다.
 	if strings.Contains(got, "out:") {
 		t.Fatalf("statusbar %q must drop the output path before freeze", got)
+	}
+}
+
+// EPIC-035: every age has its own background, and horizontal scrolling keeps
+// the age of a span.
+func TestSignalHighlightBackgroundWeakensWithAge(t *testing.T) {
+	seen := map[string]bool{}
+	for age := range usecase.SignalFadeSteps {
+		spans := []usecase.HighlightRange{{Start: 2, End: 7, Color: usecase.SignalDiffColor, Age: age}}
+		got := styleHighlightedText("s=value", intersectHighlightRanges(spans, 0, 7), frameRenderer.NewStyle())
+		_, after, found := strings.Cut(got, "48;5;")
+		code, rest, _ := strings.Cut(after, "m")
+		if !found || !strings.HasPrefix(rest, "value") {
+			t.Fatalf("age %d: rendered %q, want a background over the whole value", age, got)
+		}
+		if seen[code] {
+			t.Fatalf("age %d reuses background %s", age, code)
+		}
+		seen[code] = true
 	}
 }

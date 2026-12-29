@@ -2,10 +2,14 @@ package usecase
 
 import "slices"
 
-// SignalDiffColor marks a value that changed on some line since the row was last
-// flushed, even if it has changed back. It is not a search color name, so it
+// SignalDiffColor marks a value that changed on some line in the last
+// SignalFadeSteps refreshes, even if it has changed back. It is not a search color name, so it
 // cannot collide with a user search color.
 const SignalDiffColor = "signal"
+
+// SignalFadeSteps is how many refreshes show a highlight after its field
+// changes. Its age runs from 0 to SignalFadeSteps-1.
+const SignalFadeSteps = 8
 
 // SignalRow is the flushed state of one key. Key groups rows and may be
 // lowercased, so display Record.Text instead. Highlights are byte offsets into
@@ -24,19 +28,20 @@ type SignalTableOptions struct {
 
 // SignalTable holds one row per key, in the order the keys first arrived. It
 // keeps at most two records per key, the one shown and the latest one, and the
-// names of the fields that changed between flushes. It keeps no value history.
+// names of the fields that changed or are still highlighted. It keeps no value
+// history.
 type SignalTable struct {
 	options  SignalTableOptions
 	entries  []signalEntry
 	index    map[string]int // key to position in entries
 	flushed  int            // leading entries that have been flushed
 	scanning bool
-	pending  bool // a record arrived since the last flush
 	rejected int
 }
 
 type signalEntry struct {
-	row     SignalRow // during a scan, row.Record is the line before latest
+	row     SignalRow     // during a scan, row.Record is the line before latest
+	lit     []signalField // field of each of row.Highlights, in the same order
 	latest  OutputLogRecord
 	changed map[signalField]bool // fields of latest to highlight at the next flush
 	scanned bool                 // row.Record holds a line to compare at EndScan
@@ -78,7 +83,7 @@ func (t *SignalTable) Apply(record OutputLogRecord) {
 			entry.changed = t.changedFields(entry.changed, entry.latest.Text, record.Text)
 		}
 		entry.latest = record
-		entry.pending, t.pending = true, true
+		entry.pending = true
 		return
 	}
 	if len(t.entries) >= t.options.MaxKeys {
@@ -87,31 +92,73 @@ func (t *SignalTable) Apply(record OutputLogRecord) {
 	}
 	t.index[key] = len(t.entries)
 	t.entries = append(t.entries, signalEntry{row: SignalRow{Key: key}, latest: record, pending: true})
-	t.pending = true
 }
 
-// Flush publishes the latest record of each key that received one and highlights
-// the fields that changed since the key's last flush. It does nothing during a
-// scan, or when no record arrived since the last flush. A key that received
-// nothing is left alone, so its row keeps the record it shows and the highlight
-// that marks what changed in it; news about one key is no reason to erase
-// another's.
+// Flush is one refresh. It publishes the latest record of each key that
+// received one and highlights the fields that changed since the key's last
+// flush at age 0. Every other highlight grows one refresh older, whether or not
+// any record arrived, and is dropped at SignalFadeSteps. It does nothing during
+// a scan.
 func (t *SignalTable) Flush() {
-	if t.scanning || !t.pending {
+	if t.scanning {
 		return
 	}
-	t.pending = false
 	for i := range t.entries {
 		entry := &t.entries[i]
 		if !entry.pending {
+			entry.fade()
 			continue
 		}
 		entry.pending = false
-		entry.row.Record = entry.latest
-		entry.row.Highlights = t.highlights(entry.latest.Text, entry.changed)
-		entry.changed = nil
+		t.publish(entry)
 	}
 	t.flushed = len(t.entries)
+}
+
+// fade ages the highlights of a row that shows the same record as before.
+func (e *signalEntry) fade() {
+	kept := 0
+	for i, highlight := range e.row.Highlights {
+		highlight.Age++
+		if highlight.Age < SignalFadeSteps {
+			e.row.Highlights[kept], e.lit[kept] = highlight, e.lit[i]
+			kept++
+		}
+	}
+	e.row.Highlights, e.lit = e.row.Highlights[:kept], e.lit[:kept]
+}
+
+// publish moves the latest record into the row. A field still fading keeps its
+// age, and its span is found again in the new line.
+func (t *SignalTable) publish(entry *signalEntry) {
+	entry.row.Record = entry.latest
+	if len(entry.changed) == 0 && len(entry.lit) == 0 {
+		return
+	}
+	ages := map[signalField]int{}
+	for i, field := range entry.lit {
+		ages[field] = entry.row.Highlights[i].Age + 1
+	}
+	var highlights []HighlightRange
+	var lit []signalField
+	t.eachField(entry.latest.Text, func(field signalField, pair KVPair) {
+		age := 0
+		if !entry.changed[field] {
+			old, ok := ages[field]
+			if !ok || old >= SignalFadeSteps {
+				return
+			}
+			age = old
+		}
+		highlights = append(highlights, HighlightRange{
+			Start: pair.ValueStart,
+			End:   pair.ValueEnd,
+			Color: SignalDiffColor,
+			Age:   age,
+		})
+		lit = append(lit, field)
+	})
+	entry.row.Highlights, entry.lit, entry.changed = highlights, lit, nil
 }
 
 // BeginScan starts the scan phase, used while existing lines are read at once.
@@ -136,7 +183,6 @@ func (t *SignalTable) EndScan() {
 			entry.scanned = false
 		}
 	}
-	t.pending = true // BeginScan hid the rows, so publish even without arrivals
 	t.Flush()
 }
 
@@ -168,7 +214,6 @@ func (t *SignalTable) Reset() {
 	t.index = map[string]int{}
 	t.flushed = 0
 	t.scanning = false
-	t.pending = false
 	t.rejected = 0
 }
 
@@ -197,24 +242,6 @@ func (t *SignalTable) changedFields(changed map[signalField]bool, previous, line
 		next[field] = true
 	})
 	return next
-}
-
-// highlights returns the value spans of the changed fields of line.
-func (t *SignalTable) highlights(line string, changed map[signalField]bool) []HighlightRange {
-	if len(changed) == 0 {
-		return nil
-	}
-	var highlights []HighlightRange
-	t.eachField(line, func(field signalField, pair KVPair) {
-		if changed[field] {
-			highlights = append(highlights, HighlightRange{
-				Start: pair.ValueStart,
-				End:   pair.ValueEnd,
-				Color: SignalDiffColor,
-			})
-		}
-	})
-	return highlights
 }
 
 // eachField visits the comparable pairs of line in the order they appear.

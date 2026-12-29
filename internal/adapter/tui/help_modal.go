@@ -14,7 +14,7 @@ func helpContentLines() []string {
 		"Selection: Shift+Up/Down/Home/End extend range; Space pick line; c copy",
 		"Signal: s open; f freeze on/off; Esc leave; selection and copy need freeze",
 		"Signal start: --signal-mode prop,client_id",
-		"Signal highlight: field changed since its last refresh, even if changed back",
+		"Signal highlight: field changed in the last 2s (fades), even if changed back",
 		"Signal fields (s): name watches, -name excludes",
 		"  --signal-mode prop --fields -time_ns,-cookie  all but these two",
 		"  --signal-mode prop --fields status            status only",

@@ -2997,3 +2997,37 @@ func TestLoopSignalModeShiftSelectionAccumulatesAcrossDirectionChange(t *testing
 		t.Fatalf("CursorOutputIndex() = %d, want 1 (the last step moved back up)", got)
 	}
 }
+
+// EPIC-035: each refresh tick ages the diff highlight, a freeze holds it, and
+// search keeps its precedence while it fades.
+func TestLoopSignalHighlightFadesByRefreshTicks(t *testing.T) {
+	state := newPlainLoopState(t, []string{"prop=0xA status=0 aux=0", "prop=0xA status=1 aux=1"})
+	mustStartSignal(t, state, signalStartup{keys: "prop"})
+	state.searchText = "status=1"
+	ages := func() []int {
+		var got []int
+		for _, h := range state.visibleLogLines()[0].Highlights {
+			if h.Color == usecase.SignalDiffColor {
+				got = append(got, h.Age)
+			}
+		}
+		return got
+	}
+
+	for tick := 1; tick < usecase.SignalFadeSteps; tick++ {
+		state.flushSignal()
+		if got := ages(); !reflect.DeepEqual(got, []int{tick}) {
+			t.Fatalf("tick %d: diff ages = %v, want only aux at %d", tick, got, tick)
+		}
+	}
+	state.toggleSignalFreeze()
+	state.flushSignal()
+	if got := ages(); !reflect.DeepEqual(got, []int{usecase.SignalFadeSteps - 1}) {
+		t.Fatalf("diff ages = %v while frozen, want them to stand still", got)
+	}
+	state.toggleSignalFreeze()
+	state.flushSignal()
+	if got := ages(); len(got) != 0 {
+		t.Fatalf("diff ages = %v after %d ticks, want none", got, usecase.SignalFadeSteps)
+	}
+}

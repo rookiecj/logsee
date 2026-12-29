@@ -616,8 +616,9 @@ func TestSignalTableForgetsTheChangedFieldsAtFlush(t *testing.T) {
 	table.Apply(OutputLogRecord{RawLineNumber: 3, Text: "prop=0xA status=1"})
 	table.Flush()
 
-	if got := table.Rows()[0].Highlights; len(got) != 0 {
-		t.Fatalf("highlights = %#v, want none: nothing changed in this interval", got)
+	// The fade goes on: the change is not counted as new again.
+	if got, want := spanAges(table.Rows()[0]), map[string]int{"1": 1}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("ages = %v, want %v: nothing changed in this interval", got, want)
 	}
 }
 
@@ -668,8 +669,9 @@ func TestSignalTableScanDoesNotAccumulateOlderChanges(t *testing.T) {
 	table.Apply(OutputLogRecord{RawLineNumber: 4, Text: "prop=0xA status=0 seq=3"})
 	table.Apply(OutputLogRecord{RawLineNumber: 5, Text: "prop=0xA status=1 seq=3"})
 	table.Flush()
-	if got, want := coveredSignalText(table.Rows()[0]), []string{"1"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("highlighted %#v after the live interval, want %#v", got, want)
+	// seq is still fading from the scan.
+	if got, want := spanAges(table.Rows()[0]), map[string]int{"1": 0, "3": 1}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("ages = %v after the live interval, want %v", got, want)
 	}
 }
 
@@ -702,4 +704,90 @@ func TestSignalTableKeepsARevertedFieldMarkedThroughLaterLines(t *testing.T) {
 	if got, want := coveredSignalText(row), []string{"0", "4"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("highlighted %#v, want %#v", got, want)
 	}
+}
+
+// spanAges maps each highlighted text of row to its age.
+func spanAges(row SignalRow) map[string]int {
+	ages := map[string]int{}
+	for _, h := range row.Highlights {
+		ages[row.Record.Text[h.Start:h.End]] = h.Age
+	}
+	return ages
+}
+
+// One change, then no arrivals at all: the span is shown at ages 0 to 7 and is
+// gone at the eighth refresh. A one character value and a twelve character value
+// take the same number of refreshes and keep their extent.
+func TestSignalTableFadesAHighlightWithoutAnyArrival(t *testing.T) {
+	table := newTestSignalTable(t, "prop")
+	row := flushSignalLines(t, table,
+		"prop=0xA s=0 id=aaaaaaaaaaaa",
+		"prop=0xA s=1 id=bbbbbbbbbbbb",
+	)
+	first := row.Highlights
+	if len(first) != 2 || first[0].Age != 0 || first[1].Age != 0 {
+		t.Fatalf("highlights = %#v, want 2 at age 0", first)
+	}
+
+	for refresh := 1; refresh < 8; refresh++ {
+		table.Flush()
+		got := table.Rows()[0].Highlights
+		if len(got) != 2 {
+			t.Fatalf("refresh %d: highlights = %#v, want 2", refresh, got)
+		}
+		for i, h := range got {
+			want := first[i]
+			want.Age = refresh
+			if h != want {
+				t.Fatalf("refresh %d: highlight = %#v, want %#v", refresh, h, want)
+			}
+		}
+	}
+	table.Flush()
+	if got := table.Rows()[0].Highlights; len(got) != 0 {
+		t.Fatalf("highlights = %#v at the eighth refresh, want none", got)
+	}
+}
+
+// Another key that keeps arriving neither holds nor hurries the fade.
+func TestSignalTableFadesAQuietKeyWhileAnotherKeyArrives(t *testing.T) {
+	table := newTestSignalTable(t, "prop")
+	flushSignalLines(t, table, "prop=0xA s=0", "prop=0xA s=1")
+
+	for refresh := 1; refresh <= 8; refresh++ {
+		table.Apply(OutputLogRecord{RawLineNumber: 2 + refresh, Text: "prop=0xB n=" + strconv.Itoa(refresh)})
+		table.Flush()
+		got := spanAges(table.Rows()[0])
+		want := map[string]int{"1": refresh}
+		if refresh == 8 {
+			want = map[string]int{}
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("refresh %d: ages = %v, want %v", refresh, got, want)
+		}
+	}
+}
+
+func TestSignalTableAgesEachFieldOnItsOwn(t *testing.T) {
+	table := newTestSignalTable(t, "prop")
+	flushSignalLines(t, table, "prop=0xA a=0 b=0", "prop=0xA a=1 b=0")
+	step := func(text string, want map[string]int) {
+		t.Helper()
+		if text != "" {
+			table.Apply(OutputLogRecord{RawLineNumber: 9, Text: text})
+		}
+		table.Flush()
+		if got := spanAges(table.Rows()[0]); !reflect.DeepEqual(got, want) {
+			t.Fatalf("after %q: ages = %v, want %v", text, got, want)
+		}
+	}
+
+	step("", map[string]int{"1": 1})
+	step("prop=0xA a=1 b=2", map[string]int{"1": 2, "2": 0})
+	// Lines that change nothing do not restart a fade. The first one differs
+	// in the field order, so the spans follow the fields.
+	step("prop=0xA b=2 a=1", map[string]int{"1": 3, "2": 1})
+	// A second change returns that field, and only it, to full strength.
+	step("prop=0xA b=2 a=7", map[string]int{"7": 0, "2": 2})
+	step("", map[string]int{"7": 1, "2": 3})
 }
