@@ -120,11 +120,11 @@ func DetectLogType(ctx context.Context, sampler LogLineSampler, config LogTypeCo
 func ExtractLogLevel(logType LogType, line string) (string, bool) {
 	switch logType {
 	case LogTypeADB:
-		if match := adbModernLevelPattern.FindStringSubmatch(line); len(match) == 2 {
-			return normalizeADBLevel(match[1]), true
-		}
-		if match := adbLegacyLevelPattern.FindStringSubmatch(line); len(match) == 2 {
-			return normalizeADBLevel(match[1]), true
+		// Every adb prefix pattern captures the level letter.
+		for _, pattern := range logPrefixPatterns[logType] {
+			if match := pattern.FindStringSubmatch(line); len(match) == 2 {
+				return normalizeADBLevel(match[1]), true
+			}
 		}
 	case LogTypeKernel:
 		if match := kernelBracketLevelPattern.FindStringSubmatch(line); len(match) == 2 {
@@ -196,8 +196,9 @@ func isValidLogTypeMode(logType LogType, allowAuto bool) bool {
 
 func defaultADBPatterns() []string {
 	return []string{
-		`^\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d+\s+\d+\s+\d+\s+[VDIWEF]\s+`,
-		`^[VDIWEF]/[^:]+:\s+`,
+		adbModernLevelPattern.String(),
+		adbLegacyLevelPattern.String(),
+		adbTimeLevelPattern.String(),
 	}
 }
 
@@ -228,13 +229,17 @@ func normalizeADBLevel(level string) string {
 }
 
 var (
-	adbModernLevelPattern     = regexp.MustCompile(`^\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d+\s+\d+\s+\d+\s+([VDIWEF])\s+`)
-	adbLegacyLevelPattern     = regexp.MustCompile(`^([VDIWEF])/[^:]+:\s+`)
+	// `-v threadtime`, the logcat default; `-v year` adds the year.
+	adbModernLevelPattern = regexp.MustCompile(`^(?:\d{4}-)?\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d+\s+\d+\s+\d+\s+([VDIWEF])\s+`)
+	adbLegacyLevelPattern = regexp.MustCompile(`^([VDIWEF])/[^:]+:\s+`)
+	// `-v time`. logcat pads the pid to five columns, which keeps a line such
+	// as "... I/O error (5): retry" out.
+	adbTimeLevelPattern       = regexp.MustCompile(`^(?:\d{4}-)?\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d+\s+([VDIWEF])/.*?\([ \d]{4,}\d\):\s*`)
 	kernelBracketLevelPattern = regexp.MustCompile(`^\[[\s\d.]+\]\s+([A-Z]+):`)
 
 	// logPrefixPatterns lists, per log type, the patterns that match the line
 	// prefix signal mode does not read. A pattern must be anchored with ^.
 	logPrefixPatterns = map[LogType][]*regexp.Regexp{
-		LogTypeADB: {adbModernLevelPattern, adbLegacyLevelPattern},
+		LogTypeADB: {adbModernLevelPattern, adbLegacyLevelPattern, adbTimeLevelPattern},
 	}
 )
