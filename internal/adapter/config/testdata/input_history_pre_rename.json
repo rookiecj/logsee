@@ -1,0 +1,21 @@
+{
+  "filter": {
+    "last": "level:ERROR",
+    "history": [
+      "level:ERROR"
+    ]
+  },
+  "search": {
+    "last": "timeout",
+    "history": [
+      "timeout"
+    ]
+  },
+  "signal": {
+    "last": "prop,client_id -time_ns",
+    "history": [
+      "prop,client_id -time_ns",
+      "event"
+    ]
+  }
+}

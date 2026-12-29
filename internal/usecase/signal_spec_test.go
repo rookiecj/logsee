@@ -7,7 +7,7 @@ import (
 )
 
 func TestParseSignalSpecReadsKeyFields(t *testing.T) {
-	spec, err := ParseSignalSpec("prop,client_id -time_ns -cookie", false)
+	spec, err := ParseSignalSpec("prop,client_id", false)
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
@@ -17,33 +17,118 @@ func TestParseSignalSpecReadsKeyFields(t *testing.T) {
 }
 
 func TestParseSignalSpecRejectsInvalidInput(t *testing.T) {
-	cases := []string{
-		"",                      // 키 필드 없음
-		"-time_ns",              // 첫 토큰이 제외 토큰
-		"prop -prop",            // 키 필드를 제외로도 지정
-		"prop, -time_ns",        // 빈 키 필드
-		"prop,-time_ns",         // 키 필드가 `-` 로 시작
-		"prop --time_ns",        // 제외 필드 이름이 `-` 로 시작
-		"prop,cli ent -time_ns", // 필드 이름에 공백
-	}
-	for _, input := range cases {
-		if _, err := ParseSignalSpec(input, false); err == nil {
-			t.Fatalf("ParseSignalSpec(%q) = nil error, want error", input)
-		}
-	}
-}
-
-func TestParseSignalSpecErrorsNameTheOffendingText(t *testing.T) {
-	// `prop, -time_ns` 는 `invalid signal key field ""` 를 내기 쉽다. 빈 따옴표는
-	// 사용자에게 아무것도 알려주지 않는다. 사용자의 실수는 콤마 뒤 공백이다.
-	for _, input := range []string{"", "-time_ns", "prop -prop", "prop, -time_ns", "prop,-time_ns", "prop --time_ns", "prop,cli ent -time_ns"} {
+	// `prop, client_id` must not quote an empty name: the mistake is the space.
+	for _, input := range []string{"", "prop,", "prop, client_id", "prop client_id", "prop,cli=ent"} {
 		_, err := ParseSignalSpec(input, false)
 		if err == nil {
 			t.Fatalf("ParseSignalSpec(%q) = nil error, want error", input)
 		}
 		if strings.Contains(err.Error(), `""`) {
-			t.Fatalf("ParseSignalSpec(%q) error %q quotes an empty name; it must name the real problem", input, err)
+			t.Fatalf("ParseSignalSpec(%q) error %q quotes an empty name", input, err)
 		}
+	}
+}
+
+func TestParseSignalSpecPointsExclusionsAtFields(t *testing.T) {
+	for _, input := range []string{"-time_ns", "prop,-time_ns", "prop -time_ns"} {
+		_, err := ParseSignalSpec(input, false)
+		if err == nil || !strings.Contains(err.Error(), "--fields") {
+			t.Fatalf("ParseSignalSpec(%q) error = %v, want one naming --fields", input, err)
+		}
+	}
+}
+
+func mustSignalSpec(t *testing.T, keys, fields string, ignoreCase bool) SignalSpec {
+	t.Helper()
+	spec, err := ParseSignalSpec(keys, ignoreCase)
+	if err == nil {
+		spec, err = spec.WithFields(fields)
+	}
+	if err != nil {
+		t.Fatalf("parse keys %q fields %q: %v", keys, fields, err)
+	}
+	return spec
+}
+
+func comparableKeys(spec SignalSpec, line string) []string {
+	keys := []string{}
+	for _, pair := range spec.ComparablePairs(line) {
+		keys = append(keys, pair.Key)
+	}
+	return keys
+}
+
+func TestSignalSpecFieldsChooseTheComparisonSet(t *testing.T) {
+	const line = "prop=0xA time_ns=1 cookie=2 status=3 userId=4"
+	cases := []struct {
+		fields string
+		want   []string
+	}{
+		{"", []string{"time_ns", "cookie", "status", "userId"}},
+		{"-time_ns,-cookie", []string{"status", "userId"}},
+		{"status,userId", []string{"status", "userId"}},
+		{"status,userId,-userId", []string{"status"}},
+		{"-userId,status,userId", []string{"status"}}, // order does not matter
+		{"status", []string{"status"}},
+		{"status,-cookie", []string{"status"}}, // the inert token
+		{"status,-status", []string{}},
+		{"absent", []string{}},
+	}
+	for _, tt := range cases {
+		if got := comparableKeys(mustSignalSpec(t, "prop", tt.fields, false), line); !reflect.DeepEqual(got, tt.want) {
+			t.Fatalf("fields %q: comparable keys = %q, want %q", tt.fields, got, tt.want)
+		}
+	}
+}
+
+func TestSignalSpecWatchListFollowsIgnoreCase(t *testing.T) {
+	spec := mustSignalSpec(t, "prop", "Status", true)
+	if got, want := comparableKeys(spec, "PROP=1 STATUS=2 aux=3"), []string{"STATUS"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("keys = %q, want %q", got, want)
+	}
+}
+
+func TestSignalSpecWithFieldsReplacesTheList(t *testing.T) {
+	spec := mustSignalSpec(t, "prop,client_id", "status", false)
+	next, err := spec.WithFields("-status")
+	if err != nil {
+		t.Fatalf("with fields: %v", err)
+	}
+	if got, want := comparableKeys(next, "prop=1 client_id=2 status=3 aux=4"), []string{"aux"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("keys = %q, want %q", got, want)
+	}
+	if next.Fields() != "-status" || !reflect.DeepEqual(next.KeyFields(), []string{"prop", "client_id"}) {
+		t.Fatalf("fields = %q, key fields = %q", next.Fields(), next.KeyFields())
+	}
+	if spec.Fields() != "status" {
+		t.Fatalf("original fields = %q, want it unchanged", spec.Fields())
+	}
+}
+
+func TestSignalSpecWithFieldsRejectsInvalidInput(t *testing.T) {
+	spec := mustSignalSpec(t, "prop", "", false)
+	for _, fields := range []string{"a,", "a, -b", "-a -b", "--a", "-", "a=b", "prop", "-prop", "a,prop"} {
+		_, err := spec.WithFields(fields)
+		if err == nil {
+			t.Fatalf("WithFields(%q) = nil error, want error", fields)
+		}
+		if strings.Contains(err.Error(), `""`) {
+			t.Fatalf("WithFields(%q) error %q quotes an empty name", fields, err)
+		}
+	}
+}
+
+// Watching a key field is vacuous and excluding one is contradictory. The two
+// messages stay apart so that neither rule is relaxed by reading the other.
+func TestSignalSpecKeyFieldErrorsDifferByReason(t *testing.T) {
+	spec := mustSignalSpec(t, "prop", "", false)
+	_, watch := spec.WithFields("prop")
+	_, exclude := spec.WithFields("-prop")
+	if watch == nil || exclude == nil {
+		t.Fatalf("errors = %v, %v, want both", watch, exclude)
+	}
+	if watch.Error() == exclude.Error() || !strings.Contains(exclude.Error(), "excluded") || strings.Contains(watch.Error(), "excluded") {
+		t.Fatalf("watch error %q and exclude error %q must name different reasons", watch, exclude)
 	}
 }
 
@@ -104,7 +189,7 @@ func TestSignalSpecRowKeyUsesFirstOccurrenceOfRepeatedKeyField(t *testing.T) {
 }
 
 func TestSignalSpecComparablePairsDropsKeyAndExcludedFields(t *testing.T) {
-	spec, _ := ParseSignalSpec("prop -time_ns", false)
+	spec := mustSignalSpec(t, "prop", "-time_ns", false)
 
 	var keys []string
 	for _, pair := range spec.ComparablePairs("time_ns=1 prop=0xA status=0 aux=1") {
@@ -124,10 +209,7 @@ func TestSignalSpecIgnoreCaseMatchesFieldNames(t *testing.T) {
 }
 
 func TestSignalSpecIgnoreCaseFoldsKeyValuesAndExclusions(t *testing.T) {
-	spec, err := ParseSignalSpec("prop -time_ns", true)
-	if err != nil {
-		t.Fatalf("parse: %v", err)
-	}
+	spec := mustSignalSpec(t, "prop", "-time_ns", true)
 
 	upper, _ := spec.RowKey("prop=0xA")
 	lower, _ := spec.RowKey("prop=0xa")

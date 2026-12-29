@@ -2,15 +2,15 @@ package usecase
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 )
 
+// newTestSignalTable takes "keys" or "keys fields".
 func newTestSignalTable(t *testing.T, input string) *SignalTable {
 	t.Helper()
-	spec, err := ParseSignalSpec(input, false)
-	if err != nil {
-		t.Fatalf("parse spec %q: %v", input, err)
-	}
+	keys, fields, _ := strings.Cut(input, " ")
+	spec := mustSignalSpec(t, keys, fields, false)
 	return NewSignalTable(SignalTableOptions{Spec: spec, MaxKeys: 2000})
 }
 

@@ -114,12 +114,12 @@ func Run(ctx context.Context, options cli.Options, stdin io.Reader, stdout io.Wr
 			clipboardWriter = clipboardadapter.DefaultWriter()
 		}
 		if runOptions.UseBubbleTea {
-			return runBubbleTeaLoop(ctx, session, sourcePath, logType, width, height, keyInput, stdout, stream, clipboardWriter, homeDir, options.Signal)
+			return runBubbleTeaLoop(ctx, session, sourcePath, logType, width, height, keyInput, stdout, stream, clipboardWriter, homeDir, startupSignal(options))
 		}
-		return runInteractiveLoop(ctx, session, sourcePath, logType, width, height, keyInput, stdout, stream, clipboardWriter, homeDir, options.Signal)
+		return runInteractiveLoop(ctx, session, sourcePath, logType, width, height, keyInput, stdout, stream, clipboardWriter, homeDir, startupSignal(options))
 	}
 
-	frame, err := buildInitialFrame(ctx, session, sourcePath, logType, width, height, homeDir, options.Signal)
+	frame, err := buildInitialFrame(ctx, session, sourcePath, logType, width, height, homeDir, startupSignal(options))
 	if err != nil {
 		return err
 	}
@@ -229,7 +229,7 @@ func resolveSessionLogType(ctx context.Context, session usecase.InputSession, op
 	return session.DetectLogType(ctx, configured)
 }
 
-func buildInitialFrame(ctx context.Context, session usecase.InputSession, sourcePath string, logType usecase.LogType, width, height int, homeDir, signal string) (tui.Frame, error) {
+func buildInitialFrame(ctx context.Context, session usecase.InputSession, sourcePath string, logType usecase.LogType, width, height int, homeDir string, signal signalStartup) (tui.Frame, error) {
 	state, err := newLoopState(ctx, session, sourcePath, logType, width, height, height-3, homeDir)
 	if err != nil {
 		return tui.Frame{}, err

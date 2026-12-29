@@ -97,7 +97,7 @@ func TestHelpModalBindsSignalKeysToTheirActions(t *testing.T) {
 }
 
 func TestHelpModalShowsSignalInputSyntax(t *testing.T) {
-	if !strings.Contains(strings.Join(helpContentLines(), "\n"), "prop,client_id -time_ns") {
+	if !strings.Contains(strings.Join(helpContentLines(), "\n"), "--fields -time_ns,-cookie") {
 		t.Fatal("help must show the signal input syntax example")
 	}
 }
@@ -107,7 +107,7 @@ func TestHelpModalShowsSignalInputSyntax(t *testing.T) {
 func TestHelpModalKeepsSignalHelpVisibleAt80Columns(t *testing.T) {
 	content := strings.Join(HelpViewportLines(0, 24, 80), "\n")
 	for _, want := range []string{
-		"s open", "f freeze", "selection and copy need freeze", "prop,client_id -time_ns",
+		"s open", "f freeze", "selection and copy need freeze", "--fields -time_ns,-cookie",
 	} {
 		if !strings.Contains(content, want) {
 			t.Fatalf("80-column help does not show %q: %q", want, content)

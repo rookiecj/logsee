@@ -90,3 +90,21 @@ func TestInputHistoryRoundTripsSignalChannel(t *testing.T) {
 		t.Fatalf("snapshot = %#v, want %#v", got, want)
 	}
 }
+
+// testdata holds a file written by the build before the --signal-mode rename
+// (3d374b1). The check is on the recovered entries, not on a json tag: a test
+// that spells the tag would be renamed along with it.
+func TestLoadInputHistoryReadsThePreRenameFile(t *testing.T) {
+	got, err := LoadInputHistory(filepath.Join("testdata", "input_history_pre_rename.json"))
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+
+	want := usecase.InputChannelHistory{
+		Last:    "prop,client_id -time_ns",
+		History: []string{"prop,client_id -time_ns", "event"},
+	}
+	if !reflect.DeepEqual(got.Signal, want) {
+		t.Fatalf("signal history = %#v, want %#v", got.Signal, want)
+	}
+}

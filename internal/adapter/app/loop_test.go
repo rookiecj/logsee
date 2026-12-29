@@ -2054,7 +2054,7 @@ func (w *frameSignalWriter) Write(p []byte) (int, error) {
 func (w *frameSignalWriter) WriteString(text string) (int, error) { return w.Write([]byte(text)) }
 
 func TestSignalStatusbarListsKeyFieldsWithoutExclusions(t *testing.T) {
-	state := newSignalLoopState(t, []string{"prop=0xA client_id=7 time_ns=1 cookie=2"}, "prop,client_id -time_ns -cookie")
+	state := newSignalLoopState(t, []string{"prop=0xA client_id=7 time_ns=1 cookie=2"}, "prop,client_id -time_ns,-cookie")
 
 	text := tui.FrameText(state.renderFrame())
 
@@ -2066,7 +2066,8 @@ func TestSignalStatusbarListsKeyFieldsWithoutExclusions(t *testing.T) {
 func newSignalLoopState(t *testing.T, lines []string, spec string) *loopState {
 	t.Helper()
 	state := newPlainLoopState(t, lines)
-	if err := state.applySignalSpec(spec); err != nil {
+	keys, fields, _ := strings.Cut(spec, " ")
+	if err := state.applySignalSpec(keys, fields); err != nil {
 		t.Fatalf("apply signal spec %q: %v", spec, err)
 	}
 	state.flushSignal()
@@ -2121,7 +2122,7 @@ func TestLoopSignalModeDisablesFollow(t *testing.T) {
 	if !state.navigation.Follow() {
 		t.Fatal("precondition: follow must be on before entering signal mode")
 	}
-	if err := state.applySignalSpec("prop"); err != nil {
+	if err := state.applySignalSpec("prop", ""); err != nil {
 		t.Fatalf("apply signal spec: %v", err)
 	}
 
@@ -2219,7 +2220,7 @@ func TestLoopSignalRowsRebuildAfterFilterIsCleared(t *testing.T) {
 func TestLoopStartupSignalTurnsModeOn(t *testing.T) {
 	state := newPlainLoopState(t, []string{"prop=0xA status=0", "prop=0xA status=1"})
 
-	state.applyStartupSignal("prop")
+	state.applyStartupSignal(signalStartup{keys: "prop"})
 
 	if !state.signalActive() {
 		t.Fatal("--signal must turn signal mode on at startup")
@@ -2231,24 +2232,147 @@ func TestLoopStartupSignalTurnsModeOn(t *testing.T) {
 
 func TestLoopStartupSignalReportsParseErrorAndStaysOff(t *testing.T) {
 	state := newPlainLoopState(t, []string{"prop=0xA status=0"})
-	state.resize(80, 10)
+	state.resize(200, 10)
 
-	state.applyStartupSignal("-time_ns")
+	state.applyStartupSignal(signalStartup{keys: "-time_ns"})
 
 	if state.signalActive() {
-		t.Fatal("a bad --signal must leave signal mode off")
+		t.Fatal("a bad --signal-mode must leave signal mode off")
 	}
-	if state.focus != loopFocusSignalInput || state.signalEditingText != "-time_ns" || state.signalError == "" {
-		t.Fatalf("focus = %v, text = %q, error = %q; want the signal input open with the bad spec", state.focus, state.signalEditingText, state.signalError)
+	if state.focus != loopFocusLogList {
+		t.Fatalf("focus = %v, want the log list; the signal input cannot take key fields", state.focus)
 	}
-	// 80칸에서도 이유가 보여야 한다.
-	if frame := tui.FrameText(state.renderFrame()); !strings.Contains(frame, "err: signal spec must start with key fields\n") {
-		t.Fatalf("frame = %q, want the parse error in the overlay", frame)
+	frame := tui.FrameText(state.renderFrame())
+	if !strings.Contains(frame, "msg:--signal-mode: ") || !strings.Contains(frame, "--fields") {
+		t.Fatalf("frame = %q, want the parse error in the statusbar", frame)
 	}
-	// 커서는 입력 끝에 있어서 바로 고칠 수 있다.
-	typeLoopKeys(state, "x")
-	if state.signalEditingText != "-time_nsx" {
-		t.Fatalf("text after typing = %q, want the cursor at the end", state.signalEditingText)
+}
+
+func TestLoopStartupReportsBadFieldsAndStaysOff(t *testing.T) {
+	cases := []struct {
+		name    string
+		startup signalStartup
+		want    string
+	}{
+		{"fields without keys", signalStartup{fields: "status", hasFields: true}, "--fields needs --signal-mode"},
+		{"empty fields without keys", signalStartup{hasFields: true}, "--fields needs --signal-mode"},
+		{"bad fields", signalStartup{keys: "prop", fields: "prop", hasFields: true}, "--fields: "},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			state := newPlainLoopState(t, []string{"prop=0xA status=0"})
+			state.applyStartupSignal(tt.startup)
+			if state.signalActive() || state.focus != loopFocusLogList {
+				t.Fatalf("active = %v, focus = %v, want off on the log list", state.signalActive(), state.focus)
+			}
+			if !strings.Contains(state.runtimeMessage, tt.want) {
+				t.Fatalf("message = %q, want %q", state.runtimeMessage, tt.want)
+			}
+		})
+	}
+}
+
+// Both halves of each pair are in one assertion: highlighting nothing would
+// satisfy the negative half alone.
+func TestLoopStartupFieldsLimitTheHighlights(t *testing.T) {
+	cases := []struct {
+		fields string
+		want   []string
+	}{
+		{"status,userId", []string{"1", "7"}},
+		{"status,userId,-userId", []string{"1"}},
+		{"-status", []string{"7", "8"}},
+		{"status,-cookie", []string{"1"}},
+	}
+	for _, tt := range cases {
+		state := newPlainLoopState(t, []string{
+			"prop=0xA status=0 userId=0 cookie=0",
+			"prop=0xA status=1 userId=7 cookie=8",
+		})
+		state.applyStartupSignal(signalStartup{keys: "prop", fields: tt.fields, hasFields: true})
+		rows := state.visibleLogLines()
+		if len(rows) != 1 {
+			t.Fatalf("fields %q: rows = %d, want 1", tt.fields, len(rows))
+		}
+		if got := highlightedTexts(rows[0], usecase.SignalDiffColor); !reflect.DeepEqual(got, tt.want) {
+			t.Fatalf("fields %q: highlighted %q, want %q", tt.fields, got, tt.want)
+		}
+	}
+}
+
+// An empty comparison set is a key grouping view. The criterion is the row set:
+// "no highlights" is also what a highlight defect looks like.
+func TestLoopEmptyComparisonSetGroupsByKey(t *testing.T) {
+	state := newPlainLoopState(t, []string{
+		"prop=0xA status=0",
+		"prop=0xB status=0",
+		"prop=0xA status=1",
+		"prop=0xB status=2",
+		"prop=0xA status=3",
+	})
+	state.applyStartupSignal(signalStartup{keys: "prop", fields: "status,-status", hasFields: true})
+
+	if !state.signalActive() {
+		t.Fatalf("signal mode off, message %q", state.runtimeMessage)
+	}
+	var texts []string
+	for _, row := range state.visibleLogLines() {
+		texts = append(texts, row.Text)
+	}
+	if want := []string{"prop=0xA status=3", "prop=0xB status=2"}; !reflect.DeepEqual(texts, want) {
+		t.Fatalf("rows = %q, want %q", texts, want)
+	}
+	if state.runtimeMessage != "" {
+		t.Fatalf("message = %q, want no warning", state.runtimeMessage)
+	}
+}
+
+func TestLoopSignalKeyAppliesFieldsAndKeepsKeyFields(t *testing.T) {
+	state := newPlainLoopState(t, []string{
+		"prop=0xA id=1 status=0 aux=0",
+		"prop=0xA id=1 status=1 aux=2",
+	})
+	state.applyStartupSignal(signalStartup{keys: "prop,id", fields: "status", hasFields: true})
+
+	state.handleLogListInput(context.Background(), loopInput{event: loopEventSignalInput, text: "s"})
+	if state.focus != loopFocusSignalInput || state.signalEditingText != "status" {
+		t.Fatalf("focus = %v, text = %q, want the input holding the field list", state.focus, state.signalEditingText)
+	}
+	state.signalEditingText = "aux"
+	state.handleSignalInput(loopInput{event: loopEventEnter})
+
+	if state.signalError != "" || state.focus != loopFocusLogList {
+		t.Fatalf("error = %q, focus = %v", state.signalError, state.focus)
+	}
+	if got, want := state.signalSpec.KeyFields(), []string{"prop", "id"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("key fields = %q, want %q", got, want)
+	}
+	rows := state.visibleLogLines()
+	if len(rows) != 1 {
+		t.Fatalf("rows = %d, want 1", len(rows))
+	}
+	if got, want := highlightedTexts(rows[0], usecase.SignalDiffColor), []string{"2"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("highlighted %q, want %q", got, want)
+	}
+	if got := state.inputHistory.Signal.Last; got != "aux" {
+		t.Fatalf("history last = %q, want the field list", got)
+	}
+}
+
+func TestLoopSignalKeyWithModeOffPointsAtSignalModeFlag(t *testing.T) {
+	state := newPlainLoopState(t, []string{"prop=0xA status=0"})
+	state.resize(120, 10)
+
+	state.handleLogListInput(context.Background(), loopInput{event: loopEventSignalInput, text: "s"})
+
+	if state.signalActive() || state.focus != loopFocusLogList {
+		t.Fatalf("active = %v, focus = %v, want off and no input", state.signalActive(), state.focus)
+	}
+	if frame := tui.FrameText(state.renderFrame()); !strings.Contains(frame, "msg:keys come from --signal-mode") {
+		t.Fatalf("frame = %q, want the pointer in the statusbar", frame)
+	}
+	if !state.runtimeMessageTransient {
+		t.Fatal("the pointer must expire")
 	}
 }
 
@@ -2294,7 +2418,7 @@ func TestLoopEscPopsSignalModeAsOneStackEntry(t *testing.T) {
 	state := newPlainLoopState(t, []string{"prop=0xA status=0"})
 	state.searchEditingText = "status"
 	state.applySearchEditingText()
-	if err := state.applySignalSpec("prop"); err != nil {
+	if err := state.applySignalSpec("prop", ""); err != nil {
 		t.Fatalf("apply signal spec: %v", err)
 	}
 
@@ -2318,18 +2442,20 @@ func typeLoopKeys(state *loopState, keys string) {
 func TestLoopSignalKeysOpenApplyAndFreeze(t *testing.T) {
 	state := newPlainLoopState(t, []string{"prop=0xA status=0", "prop=0xA status=1"})
 
+	state.applyStartupSignal(signalStartup{keys: "prop"})
+
 	typeLoopKeys(state, "s")
 	frame := tui.FrameText(state.renderFrame())
 	if !strings.Contains(frame, "SIGNAL INPUT") {
 		t.Fatalf("frame after s = %q, want the signal overlay", frame)
 	}
-	typeLoopKeys(state, "-x\n")
-	if state.signalActive() || !strings.Contains(tui.FrameText(state.renderFrame()), "err: signal spec must start with key fields") {
+	typeLoopKeys(state, "a,\n")
+	if state.signalSpec.Fields() != "" || !strings.Contains(tui.FrameText(state.renderFrame()), "err: empty field name") {
 		t.Fatalf("a bad spec must keep the overlay open with its error: %q", tui.FrameText(state.renderFrame()))
 	}
 	state.handleInput(context.Background(), eventLoopInput(loopEventBackspace))
 	state.handleInput(context.Background(), eventLoopInput(loopEventBackspace))
-	typeLoopKeys(state, "prop\n")
+	typeLoopKeys(state, "-x\n")
 
 	frame = tui.FrameText(state.renderFrame())
 	for _, want := range []string{"follow:- | wrap:off | signal:prop | keys:1 | freeze:off", "status=1"} {
@@ -2353,8 +2479,8 @@ func TestLoopSignalInputEscKeepsAppliedSpec(t *testing.T) {
 	typeLoopKeys(state, "sx")
 	state.handleInput(context.Background(), eventLoopInput(loopEventEsc))
 
-	if !state.signalActive() || state.signalSpec.Input() != "prop" || state.focus != loopFocusLogList {
-		t.Fatalf("active = %v, spec = %q, focus = %v; want the applied spec kept", state.signalActive(), state.signalSpec.Input(), state.focus)
+	if !state.signalActive() || strings.Join(state.signalSpec.KeyFields(), ",") != "prop" || state.focus != loopFocusLogList {
+		t.Fatalf("active = %v, spec = %q, focus = %v; want the applied spec kept", state.signalActive(), strings.Join(state.signalSpec.KeyFields(), ","), state.focus)
 	}
 }
 
@@ -2443,15 +2569,18 @@ func TestLoopSignalHistoryRecordsRestoresAndPicks(t *testing.T) {
 		}
 		return state
 	}
-	typeLoopKeys(open(), "sprop\n")
+	first := open()
+	first.applyStartupSignal(signalStartup{keys: "prop"})
+	typeLoopKeys(first, "sstatus\n")
 
 	state := open()
 	if state.signalActive() {
-		t.Fatal("restoring the last spec must not turn signal mode on")
+		t.Fatal("restoring the last field list must not turn signal mode on")
 	}
+	state.applyStartupSignal(signalStartup{keys: "prop"})
 	typeLoopKeys(state, "s")
-	if got := state.signalEditingText; got != "prop" {
-		t.Fatalf("restored signal input = %q, want prop", got)
+	if got := state.signalEditingText; got != "status" {
+		t.Fatalf("restored signal input = %q, want status", got)
 	}
 	state.handleInput(context.Background(), eventLoopInput(loopEventBackspace))
 	state.handleInput(context.Background(), eventLoopInput(loopEventDown))
@@ -2459,8 +2588,22 @@ func TestLoopSignalHistoryRecordsRestoresAndPicks(t *testing.T) {
 		t.Fatalf("frame after Down = %q, want the signal history picker", frame)
 	}
 	state.handleInput(context.Background(), eventLoopInput(loopEventEnter))
-	if got := state.signalEditingText; got != "prop" {
-		t.Fatalf("picked signal input = %q, want prop", got)
+	if got := state.signalEditingText; got != "status" {
+		t.Fatalf("picked signal input = %q, want status", got)
+	}
+}
+
+// History written before the flag split holds key specs. The input must not
+// prefill one as a field list.
+func TestLoopSignalInputSkipsAnOldKeySpecInHistory(t *testing.T) {
+	for _, old := range []string{"prop,client_id -time_ns", "prop"} {
+		state := newPlainLoopState(t, []string{"prop=0xA status=0"})
+		state.inputHistory.Signal.Last = old
+		state.applyStartupSignal(signalStartup{keys: "prop"})
+		typeLoopKeys(state, "s")
+		if state.signalEditingText != "" {
+			t.Fatalf("history %q: input = %q, want empty", old, state.signalEditingText)
+		}
 	}
 }
 
@@ -2471,7 +2614,7 @@ func TestTeaLoopStartupSignalSurvivesAsyncSourceResults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new loop state: %v", err)
 	}
-	state.applyStartupSignal("prop")
+	state.applyStartupSignal(signalStartup{keys: "prop"})
 	jobs := newSourceJobs(context.Background(), logPath)
 	defer jobs.Close()
 	model := teaLoopModel{ctx: context.Background(), state: state, jobs: jobs}
@@ -2509,7 +2652,7 @@ func TestRunWithSignalOptionRendersSignalRows(t *testing.T) {
 	logPath := writeLoopLog(t, "prop=0xA v=0\nprop=0xA v=1\n")
 	for _, interactive := range []bool{false, true} {
 		var stdout bytes.Buffer
-		err := Run(context.Background(), cli.Options{InputPath: logPath, Signal: "prop"}, strings.NewReader("q"), &stdout,
+		err := Run(context.Background(), cli.Options{InputPath: logPath, SignalMode: "prop"}, strings.NewReader("q"), &stdout,
 			RunOptions{Width: 200, Height: 8, HomeDir: t.TempDir(), Interactive: interactive})
 		if err != nil {
 			t.Fatalf("run interactive=%v: %v", interactive, err)
@@ -2523,7 +2666,7 @@ func TestRunWithSignalOptionRendersSignalRows(t *testing.T) {
 func TestRunBubbleTeaWithSignalOptionStartsInSignalMode(t *testing.T) {
 	logPath := writeLoopLog(t, "prop=0xA v=0\n")
 	var stdout bytes.Buffer
-	err := Run(context.Background(), cli.Options{InputPath: logPath, Signal: "prop"}, strings.NewReader(""), &stdout,
+	err := Run(context.Background(), cli.Options{InputPath: logPath, SignalMode: "prop"}, strings.NewReader(""), &stdout,
 		RunOptions{Width: 200, Height: 8, HomeDir: t.TempDir(), Interactive: true, UseBubbleTea: true, KeyInput: strings.NewReader("q")})
 	if err != nil {
 		t.Fatalf("run: %v", err)
@@ -2536,7 +2679,7 @@ func TestRunBubbleTeaWithSignalOptionStartsInSignalMode(t *testing.T) {
 
 func TestLoopSignalEntryHighlightsSurviveIdleTicks(t *testing.T) {
 	state := newPlainLoopState(t, []string{"prop=0xA status=0", "prop=0xA status=1"})
-	state.applyStartupSignal("prop")
+	state.applyStartupSignal(signalStartup{keys: "prop"})
 
 	state.flushSignal()
 	state.flushSignal()
@@ -2549,7 +2692,7 @@ func TestLoopSignalEntryHighlightsSurviveIdleTicks(t *testing.T) {
 func TestLoopEscRestoresFollowFromBeforeSignalMode(t *testing.T) {
 	state := newPlainLoopState(t, []string{"prop=0xA v=0", "prop=0xB v=0"})
 	state.navigation.Move(usecase.NavigationMoveLastAndFollow)
-	if err := state.applySignalSpec("prop"); err != nil {
+	if err := state.applySignalSpec("prop", ""); err != nil {
 		t.Fatalf("apply signal spec: %v", err)
 	}
 	state.resize(200, 12)
@@ -2599,7 +2742,7 @@ func TestInteractiveLoopSchedulesSignalFlushTick(t *testing.T) {
 	var frames syncFrameCounter
 	done := make(chan error, 1)
 	go func() {
-		done <- Run(context.Background(), cli.Options{InputPath: logPath, Signal: "prop"}, keys, &frames,
+		done <- Run(context.Background(), cli.Options{InputPath: logPath, SignalMode: "prop"}, keys, &frames,
 			RunOptions{Width: 200, Height: 8, HomeDir: t.TempDir(), Interactive: true})
 	}()
 

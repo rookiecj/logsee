@@ -54,7 +54,7 @@ type teaLoopModel struct {
 	appliedBytes      int64
 }
 
-func runBubbleTeaLoop(ctx context.Context, session usecase.InputSession, sourcePath string, logType usecase.LogType, width, height int, keyInput io.Reader, output io.Writer, stream *stdioStream, clipboardWriter port.ClipboardWriter, homeDir, signal string) error {
+func runBubbleTeaLoop(ctx context.Context, session usecase.InputSession, sourcePath string, logType usecase.LogType, width, height int, keyInput io.Reader, output io.Writer, stream *stdioStream, clipboardWriter port.ClipboardWriter, homeDir string, signal signalStartup) error {
 	state, err := newLoopState(ctx, session, sourcePath, logType, width, height, asyncRecordLimit, homeDir)
 	if err != nil {
 		return err

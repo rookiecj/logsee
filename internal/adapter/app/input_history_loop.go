@@ -49,7 +49,7 @@ func (s *loopState) recordSearchHistory() {
 }
 
 func (s *loopState) recordSignalHistory() {
-	s.inputHistory.Signal = usecase.RecordChannelHistory(s.inputHistory.Signal, s.signalSpec.Input())
+	s.inputHistory.Signal = usecase.RecordChannelHistory(s.inputHistory.Signal, s.signalSpec.Fields())
 	s.persistInputHistory()
 }
 

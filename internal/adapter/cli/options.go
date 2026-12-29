@@ -11,7 +11,9 @@ type Options struct {
 	OutPath    string
 	ConfigPath string
 	LogType    string
-	Signal     string
+	SignalMode string
+	Fields     string
+	FieldsSet  bool // --fields was given, even with an empty value
 	IgnoreCase bool
 	Version    bool
 }
@@ -25,9 +27,18 @@ Options:
   --config <path>                        config.toml path
   --log-type <auto|plain|adb|kernel>     입력 로그의 타입
   --out <path>                           stdio SOT output path (default: ./logsee-YYYYMMDD-HHMMSS.log)
-  --signal <key[,key] [-field]...>       signal 모드로 시작한다. 키 필드로 행을 묶고 변경된 값을 강조한다.
+  --signal-mode <key[,key]...>           signal 모드로 시작한다. 키 필드로 행을 묶고 변경된 값을 강조한다.
+  --fields <[-]name[,[-]name]...>        비교할 필드. name은 감시, -name은 제외
   --ignore-case                          ignore case for filtering
   --version                              print version and exit
+
+Signal mode examples:
+  --signal-mode prop,client_id           prop,client_id 값이 같은 로그를 한 행으로 묶는다
+  --fields status                        status만 비교
+  --fields -cookie                       cookie를 뺀 모든 필드를 비교
+  --fields status,-status                비교 없음. 키로 묶기만 한다
+  --fields status,-cookie                status만 비교. -cookie는 아무 일도 하지 않는다
+  logsee --signal-mode prop --fields -time_ns,-cookie app.log
 `
 
 func Usage() string {
@@ -41,6 +52,12 @@ func ParseArgs(args []string) (Options, error) {
 	if err := flags.Parse(args); err != nil {
 		return Options{}, err
 	}
+	// An empty --fields= is still a flag the user typed.
+	flags.Visit(func(f *flag.Flag) {
+		if f.Name == "fields" {
+			options.FieldsSet = true
+		}
+	})
 	if options.LogType != "" && !isSupportedLogType(options.LogType) {
 		return Options{}, fmt.Errorf("invalid --log-type %q: supported values are auto, plain, adb, and kernel", options.LogType)
 	}
@@ -64,7 +81,8 @@ func newFlagSet(options *Options) *flag.FlagSet {
 	flags.StringVar(&options.OutPath, "out", "", "stdio SOT output path")
 	flags.StringVar(&options.ConfigPath, "config", "", "config file path")
 	flags.StringVar(&options.LogType, "log-type", "", "input log type")
-	flags.StringVar(&options.Signal, "signal", "", "signal mode key and field spec")
+	flags.StringVar(&options.SignalMode, "signal-mode", "", "signal mode key fields")
+	flags.StringVar(&options.Fields, "fields", "", "signal mode comparison fields")
 	flags.BoolVar(&options.IgnoreCase, "ignore-case", false, "ignore case for filtering")
 	flags.BoolVar(&options.Version, "version", false, "print version and exit")
 	return flags

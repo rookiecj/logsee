@@ -253,35 +253,63 @@ func TestParseArgsRejectsMultipleInputPaths(t *testing.T) {
 	}
 }
 
-func TestParseAcceptsSignalOption(t *testing.T) {
-	options, err := ParseArgs([]string{"--signal", "prop,client_id -time_ns", "android.log"})
-	if err != nil {
-		t.Fatalf("parse: %v", err)
-	}
-	if options.Signal != "prop,client_id -time_ns" {
-		t.Fatalf("Signal = %q, want %q", options.Signal, "prop,client_id -time_ns")
-	}
-	if options.InputPath != "android.log" {
-		t.Fatalf("InputPath = %q, want %q", options.InputPath, "android.log")
-	}
-}
-
-func TestParseRejectsSignalOptionWithoutValue(t *testing.T) {
-	if _, err := ParseArgs([]string{"--signal"}); err == nil {
-		t.Fatal("ParseArgs(--signal) = nil error, want error")
+func TestParseAcceptsSignalModeAndFields(t *testing.T) {
+	for _, args := range [][]string{
+		{"--signal-mode", "prop,client_id", "--fields=-time_ns,-cookie", "android.log"},
+		{"--signal-mode=prop,client_id", "--fields", "-time_ns,-cookie", "android.log"},
+	} {
+		options, err := ParseArgs(args)
+		if err != nil {
+			t.Fatalf("parse %q: %v", args, err)
+		}
+		if options.SignalMode != "prop,client_id" || options.Fields != "-time_ns,-cookie" || !options.FieldsSet || options.InputPath != "android.log" {
+			t.Fatalf("parse %q = %+v", args, options)
+		}
 	}
 }
 
-func TestUsageMentionsSignalOption(t *testing.T) {
+func TestParseMarksAnEmptyFieldsValueAsGiven(t *testing.T) {
+	options, err := ParseArgs([]string{"--fields="})
+	if err != nil || !options.FieldsSet {
+		t.Fatalf("options = %+v, err = %v, want FieldsSet", options, err)
+	}
+	if options, _ := ParseArgs(nil); options.FieldsSet {
+		t.Fatal("FieldsSet without --fields")
+	}
+}
+
+func TestParseRejectsSignalOptionsWithoutValue(t *testing.T) {
+	for _, flag := range []string{"--signal-mode", "--fields"} {
+		if _, err := ParseArgs([]string{flag}); err == nil {
+			t.Fatalf("ParseArgs(%s) = nil error, want error", flag)
+		}
+	}
+}
+
+// The old name is gone without an alias, and it must fail loudly.
+func TestParseRejectsTheRemovedSignalFlag(t *testing.T) {
+	_, err := ParseArgs([]string{"--signal", "prop"})
+	if err == nil || !strings.Contains(err.Error(), "flag provided but not defined: -signal") {
+		t.Fatalf("ParseArgs(--signal) error = %v, want unknown flag", err)
+	}
+}
+
+func TestUsageShowsTheSignalOptions(t *testing.T) {
 	usage := Usage()
-
 	for _, want := range []string{
-		"--signal <key[,key] [-field]...>",
-		"signal 모드로 시작한다. 키 필드로 행을 묶고 변경된 값을 강조한다.",
+		"--signal-mode <key[,key]...>",
+		"--fields <[-]name[,[-]name]...>",
+		"--fields status ",
+		"--fields -cookie ",
+		"--fields status,-status ",
+		"--fields status,-cookie ",
 	} {
 		if !strings.Contains(usage, want) {
 			t.Fatalf("usage %q does not contain %q", usage, want)
 		}
+	}
+	if strings.Contains(usage, "--signal ") {
+		t.Fatalf("usage still shows --signal: %q", usage)
 	}
 }
 

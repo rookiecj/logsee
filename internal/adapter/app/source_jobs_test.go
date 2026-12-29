@@ -218,7 +218,7 @@ func TestSignalScanOnStdioSotReadsExistingLines(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new loop state: %v", err)
 	}
-	if err := state.applySignalSpec("prop"); err != nil {
+	if err := state.applySignalSpec("prop", ""); err != nil {
 		t.Fatalf("apply signal spec: %v", err)
 	}
 
@@ -247,7 +247,7 @@ func newArrivingStdioLoopState(t *testing.T, content string) *loopState {
 
 func TestSignalScanCoversAStdioBurstThatLandsAfterTheFeedStarted(t *testing.T) {
 	state := newArrivingStdioLoopState(t, "")
-	if err := state.applySignalSpec("prop"); err != nil {
+	if err := state.applySignalSpec("prop", ""); err != nil {
 		t.Fatalf("apply signal spec: %v", err)
 	}
 
@@ -277,7 +277,7 @@ func TestSignalScanCoversAStdioBurstThatLandsAfterTheFeedStarted(t *testing.T) {
 // appear while the stream is still arriving, not after the producer exits.
 func TestSignalScanPublishesRowsWhileAStdioStreamKeepsArriving(t *testing.T) {
 	state := newArrivingStdioLoopState(t, "")
-	if err := state.applySignalSpec("prop"); err != nil {
+	if err := state.applySignalSpec("prop", ""); err != nil {
 		t.Fatalf("apply signal spec: %v", err)
 	}
 
@@ -313,7 +313,7 @@ func TestSignalScanCoversAFileThatWasEmptyWhenTheTableWasBuilt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new loop state: %v", err)
 	}
-	if err := state.applySignalSpec("prop"); err != nil {
+	if err := state.applySignalSpec("prop", ""); err != nil {
 		t.Fatalf("apply signal spec: %v", err)
 	}
 
@@ -377,7 +377,7 @@ func TestSignalScanRebuildsEveryKeyAfterTheFeedResetsTheSeed(t *testing.T) {
 // flush that one key triggered may not erase another key's highlight.
 func TestSignalKeepsEveryKeyHighlightedAcrossABurstThatSpansTicks(t *testing.T) {
 	state := newArrivingStdioLoopState(t, "")
-	if err := state.applySignalSpec("prop"); err != nil {
+	if err := state.applySignalSpec("prop", ""); err != nil {
 		t.Fatalf("apply signal spec: %v", err)
 	}
 	scanSignal(t, state)
@@ -408,7 +408,7 @@ func TestSignalKeepsEveryKeyHighlightedAcrossABurstThatSpansTicks(t *testing.T) 
 // burst must still show each key's change when it lands.
 func TestSignalHighlightsALateStdioDump(t *testing.T) {
 	state := newArrivingStdioLoopState(t, "")
-	if err := state.applySignalSpec("prop"); err != nil {
+	if err := state.applySignalSpec("prop", ""); err != nil {
 		t.Fatalf("apply signal spec: %v", err)
 	}
 	scanSignal(t, state)
@@ -433,7 +433,7 @@ func TestSignalHighlightsALateStdioDump(t *testing.T) {
 
 func TestTeaLoopStartupSignalHighlightsAStdioBurstThatLandsAfterInit(t *testing.T) {
 	state := newArrivingStdioLoopState(t, "")
-	state.applyStartupSignal("prop")
+	state.applyStartupSignal(signalStartup{keys: "prop"})
 	jobs := newSourceJobs(context.Background(), state.sourcePath)
 	t.Cleanup(jobs.Close)
 	model := teaLoopModel{ctx: context.Background(), state: state, jobs: jobs}
@@ -504,7 +504,7 @@ func TestSignalScanTakesAnUnterminatedLastLine(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new loop state: %v", err)
 	}
-	if err := state.applySignalSpec("prop"); err != nil {
+	if err := state.applySignalSpec("prop", ""); err != nil {
 		t.Fatalf("apply signal spec: %v", err)
 	}
 	scanSignal(t, state)
@@ -615,7 +615,7 @@ func pumpSignal(t *testing.T, model tea.Model, cmd tea.Cmd, done func() bool) te
 func teaSignalModel(t *testing.T, spec string) teaLoopModel {
 	t.Helper()
 	state := newPlainLoopState(t, distinctKeyLines(30))
-	state.applyStartupSignal(spec)
+	state.applyStartupSignal(signalStartup{keys: spec})
 	jobs := newSourceJobs(context.Background(), state.sourcePath)
 	t.Cleanup(jobs.Close)
 	return teaLoopModel{ctx: context.Background(), state: state, jobs: jobs}
@@ -635,12 +635,13 @@ func TestTeaLoopStartupSignalScansAndFollowsAppends(t *testing.T) {
 }
 
 func TestTeaLoopSignalEntryStartsTheScan(t *testing.T) {
-	model := teaSignalModel(t, "")
+	// Init is not run, so the scan can only start from the Enter key.
+	model := teaSignalModel(t, "prop")
 	var current tea.Model = model
 	var cmd tea.Cmd
 	for _, key := range []tea.KeyMsg{
 		{Type: tea.KeyRunes, Runes: []rune("s")},
-		{Type: tea.KeyRunes, Runes: []rune("prop")},
+		{Type: tea.KeyRunes, Runes: []rune("status")},
 		{Type: tea.KeyEnter},
 	} {
 		// submitSource needs a live job runner, so keep the source side idle.
@@ -654,7 +655,7 @@ func TestInitialFrameScansTheWholeSource(t *testing.T) {
 	path := writeLoopLog(t, strings.Join(distinctKeyLines(30), "\n")+"\n")
 	frame, err := buildInitialFrame(context.Background(),
 		usecase.InputSession{Mode: usecase.InputModeFile, SOTPath: path},
-		path, usecase.LogTypePlain, 200, 10, t.TempDir(), "prop")
+		path, usecase.LogTypePlain, 200, 10, t.TempDir(), signalStartup{keys: "prop"})
 	if err != nil {
 		t.Fatalf("build frame: %v", err)
 	}
@@ -690,7 +691,7 @@ func TestInteractiveLoopScansInTheBackground(t *testing.T) {
 	go func() {
 		done <- runInteractiveLoop(ctx,
 			usecase.InputSession{Mode: usecase.InputModeFile, SOTPath: path},
-			path, usecase.LogTypePlain, 200, 10, keys, output, nil, nil, t.TempDir(), "prop")
+			path, usecase.LogTypePlain, 200, 10, keys, output, nil, nil, t.TempDir(), signalStartup{keys: "prop"})
 	}()
 
 	for !strings.Contains(output.String(), "keys:30") {
@@ -756,7 +757,7 @@ func (s stdinStream) signalState(t *testing.T) *loopState {
 	if err != nil {
 		t.Fatalf("new loop state: %v", err)
 	}
-	if err := state.applySignalSpec("prop"); err != nil {
+	if err := state.applySignalSpec("prop", ""); err != nil {
 		t.Fatalf("apply signal spec: %v", err)
 	}
 	return state
@@ -811,7 +812,7 @@ func TestSignalRescansWhenLogTypeResolvesToADB(t *testing.T) {
 	second := "03-17 16:13:39.811  1702  2395 D vhal:  prop=0xAA cid=4"
 	state := newPlainLoopState(t, []string{first, second})
 	state.logType = usecase.LogTypeAuto
-	if err := state.applySignalSpec("prop"); err != nil {
+	if err := state.applySignalSpec("prop", ""); err != nil {
 		t.Fatalf("apply signal spec: %v", err)
 	}
 	scanSignal(t, state)
@@ -837,7 +838,7 @@ func TestSignalSeedSkipsADBPrefix(t *testing.T) {
 	})
 	state.logType = usecase.LogTypeADB
 
-	if err := state.applySignalSpec("prop"); err != nil {
+	if err := state.applySignalSpec("prop", ""); err != nil {
 		t.Fatalf("apply signal spec: %v", err)
 	}
 

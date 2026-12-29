@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"logsee/internal/adapter/cli"
 	"logsee/internal/adapter/tui"
 	"logsee/internal/port"
 	"logsee/internal/usecase"
@@ -63,7 +64,7 @@ type loopInput struct {
 	text  string
 }
 
-func runInteractiveLoop(ctx context.Context, session usecase.InputSession, sourcePath string, logType usecase.LogType, width, height int, keyInput io.Reader, output io.Writer, stream *stdioStream, clipboardWriter port.ClipboardWriter, homeDir, signal string) error {
+func runInteractiveLoop(ctx context.Context, session usecase.InputSession, sourcePath string, logType usecase.LogType, width, height int, keyInput io.Reader, output io.Writer, stream *stdioStream, clipboardWriter port.ClipboardWriter, homeDir string, signal signalStartup) error {
 	state, err := newLoopState(ctx, session, sourcePath, logType, width, height, unboundedRecordLimit, homeDir)
 	if err != nil {
 		return err
@@ -396,7 +397,7 @@ func (s *loopState) handleSignalInput(input loopInput) bool {
 	// j, k, h and l arrive as movement events that carry their text.
 	switch {
 	case input.event == loopEventEnter:
-		if err := s.applySignalSpec(s.signalEditingText); err != nil {
+		if err := s.applySignalFields(s.signalEditingText); err != nil {
 			s.signalError = err.Error()
 			return true
 		}
@@ -425,11 +426,21 @@ func (s *loopState) handleSignalInput(input loopInput) bool {
 	return true
 }
 
+// openSignalInput opens the field list input. Key fields come from the command
+// line only, so with signal mode off there is no spec for a field list.
 func (s *loopState) openSignalInput() {
+	if !s.signalActive() {
+		s.setTransientRuntimeMessage(signalModeOffMessage)
+		return
+	}
 	s.clearSelectionMode()
-	s.signalEditingText = s.inputHistory.Signal.Last
-	if s.signalActive() {
-		s.signalEditingText = s.signalSpec.Input()
+	s.signalEditingText = s.signalSpec.Fields()
+	// Without a field list in effect, restore the last one. History written
+	// before the flag split holds key specs, which are not field lists.
+	if last := s.inputHistory.Signal.Last; s.signalEditingText == "" {
+		if _, err := s.signalSpec.WithFields(last); err == nil {
+			s.signalEditingText = last
+		}
 	}
 	s.signalCursor = runeCount(s.signalEditingText)
 	s.signalError = ""
@@ -440,19 +451,39 @@ const (
 	// signalMaxKeys caps the signal rows (design spec 7.6).
 	signalMaxKeys       = 2000
 	signalKeyCapMessage = "signal key limit reached; new keys are ignored"
+	// Short, because the statusbar drops a message that does not fit.
+	signalModeOffMessage = "keys come from --signal-mode"
 )
 
 func (s *loopState) signalActive() bool {
 	return s.signalTable != nil
 }
 
-// applySignalSpec turns signal mode on, or replaces its spec. A parse error
-// leaves the current state unchanged.
-func (s *loopState) applySignalSpec(input string) error {
-	spec, err := usecase.ParseSignalSpec(input, s.session.IgnoreCase)
+// applySignalSpec turns signal mode on with the given key fields and field
+// list. A parse error leaves the current state unchanged.
+func (s *loopState) applySignalSpec(keys, fields string) error {
+	spec, err := usecase.ParseSignalSpec(keys, s.session.IgnoreCase)
+	if err != nil {
+		return fmt.Errorf("--signal-mode: %w", err)
+	}
+	if spec, err = spec.WithFields(fields); err != nil {
+		return fmt.Errorf("--fields: %w", err)
+	}
+	return s.setSignalSpec(spec)
+}
+
+// applySignalFields replaces the field list and keeps the key fields. A parse
+// error leaves the current state unchanged.
+func (s *loopState) applySignalFields(fields string) error {
+	spec, err := s.signalSpec.WithFields(fields)
 	if err != nil {
 		return err
 	}
+	return s.setSignalSpec(spec)
+}
+
+// setSignalSpec turns signal mode on, or replaces its spec.
+func (s *loopState) setSignalSpec(spec usecase.SignalSpec) error {
 	s.clearSelectionMode()
 	signalNavigation, err := usecase.NewNavigationState(usecase.NavigationOptions{
 		ViewportHeight: s.listHeight,
@@ -474,17 +505,28 @@ func (s *loopState) applySignalSpec(input string) error {
 	return nil
 }
 
-// applyStartupSignal applies the --signal value. A bad value must not stop the
-// program. It opens the signal input with the value and the error, where the
-// user can fix it. The statusbar drops messages at common widths.
-func (s *loopState) applyStartupSignal(input string) {
-	if input == "" {
+// signalStartup holds the signal values of the command line.
+type signalStartup struct {
+	keys      string // --signal-mode
+	fields    string // --fields
+	hasFields bool
+}
+
+func startupSignal(options cli.Options) signalStartup {
+	return signalStartup{keys: options.SignalMode, fields: options.Fields, hasFields: options.FieldsSet}
+}
+
+// applyStartupSignal applies --signal-mode and --fields. A bad value must not
+// stop the program: signal mode stays off and the statusbar says why.
+func (s *loopState) applyStartupSignal(signal signalStartup) {
+	if signal.keys == "" {
+		if signal.hasFields {
+			s.setPersistentRuntimeMessage("--fields needs --signal-mode")
+		}
 		return
 	}
-	if err := s.applySignalSpec(input); err != nil {
-		s.openSignalInput()
-		s.signalEditingText, s.signalCursor = input, runeCount(input)
-		s.signalError = err.Error()
+	if err := s.applySignalSpec(signal.keys, signal.fields); err != nil {
+		s.setPersistentRuntimeMessage(err.Error())
 	}
 }
 
