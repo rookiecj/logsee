@@ -29,7 +29,8 @@ func TestHelpViewportLinesOverlayUsesListHeightWithoutExtraZones(t *testing.T) {
 }
 
 func TestHelpModalIncludesRequiredPRDSections(t *testing.T) {
-	content := strings.Join(HelpViewportLines(0, 20, 80), "\n")
+	// 21 rows is the help dialog of a 24-row terminal (PRD.md 7.3: height - 3).
+	content := strings.Join(HelpViewportLines(0, 21, 80), "\n")
 	for _, section := range []string{
 		"Movement",
 		"Follow",
@@ -146,5 +147,15 @@ func TestHelpModalSaysWhatStopsFollowAt80Columns(t *testing.T) {
 		if !strings.Contains(follow, want) {
 			t.Fatalf("Follow line at 80 columns = %q, want %q", follow, want)
 		}
+	}
+}
+
+// EPIC-034: a highlighted value can equal the one shown before, so the help has
+// to say what a highlight means.
+func TestHelpModalSaysWhatASignalHighlightMeans(t *testing.T) {
+	want := "Signal highlight: field changed since its last refresh, even if changed back"
+	got := strings.Join(HelpViewportLines(0, len(helpContentLines())+2, 80), "\n")
+	if !strings.Contains(got, want) {
+		t.Fatalf("help at 80 columns lacks %q:\n%s", want, got)
 	}
 }

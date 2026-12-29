@@ -2,6 +2,7 @@ package usecase
 
 import (
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -71,7 +72,7 @@ func TestSignalTableFlushAccumulatesEveryChangeSinceLastFlush(t *testing.T) {
 	table.Apply(OutputLogRecord{RawLineNumber: 3, Text: "prop=0xA status=1 aux=9"})
 	table.Flush()
 
-	// baseline 은 마지막 flush 시점의 값이다. status 와 aux 가 둘 다 강조되어야 한다.
+	// 마지막 flush 뒤에 바뀐 필드는 모두 모인다. status 와 aux 가 둘 다 강조되어야 한다.
 	// 개수만 세면 엉뚱한 구간을 덮는 강조도 통과한다. 덮은 글자를 확인한다.
 	row := table.Rows()[0]
 	if len(row.Highlights) != 2 {
@@ -299,11 +300,10 @@ func TestSignalTableBurstInsideOneIntervalDiffsTheFirstArrival(t *testing.T) {
 	}
 }
 
-// A burst that lands before the key has ever been flushed must show the change
-// between its last two records, as a forward scan does. Pinning the comparison
-// to the key's first record reports "unchanged" for a value that changed twice:
-// here state leaves idle and comes back, which the first record cannot see.
-func TestSignalTableBurstBeforeTheFirstFlushDiffsTheLastTwoRecords(t *testing.T) {
+// A burst that lands before the key has ever been flushed is an interval like any
+// other: state leaves idle and comes back, and is marked although the first and
+// last records agree.
+func TestSignalTableBurstBeforeTheFirstFlushAccumulates(t *testing.T) {
 	table := newTestSignalTable(t, "prop")
 
 	for i, text := range []string{
@@ -320,14 +320,13 @@ func TestSignalTableBurstBeforeTheFirstFlushDiffsTheLastTwoRecords(t *testing.T)
 		t.Fatalf("rows = %#v, want one row holding raw line 3", rows)
 	}
 	if got, want := coveredSignalText(rows[0]), []string{"idle", "3"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("highlighted %#v, want %#v: the change between records 2 and 3", got, want)
+		t.Fatalf("highlighted %#v, want %#v", got, want)
 	}
 }
 
-// Once a key has a baseline, the comparison base is the last flush, not the
-// previous arrival, so everything that changed inside the interval shows at once
-// (PRD.md 7.9). Only a key's first baseline comes from an arrival.
-func TestSignalTableKeepsTheFlushBaselineAfterTheFirstOne(t *testing.T) {
+// Every line is compared with the line before it, and everything that changed
+// inside the interval shows at once (PRD.md 7.9).
+func TestSignalTableShowsEveryChangeOfALaterInterval(t *testing.T) {
 	table := newTestSignalTable(t, "prop")
 	table.Apply(OutputLogRecord{RawLineNumber: 1, Text: "prop=0xA status=0 aux=0"})
 	table.Apply(OutputLogRecord{RawLineNumber: 2, Text: "prop=0xA status=1 aux=0"})
@@ -337,8 +336,7 @@ func TestSignalTableKeepsTheFlushBaselineAfterTheFirstOne(t *testing.T) {
 	table.Apply(OutputLogRecord{RawLineNumber: 4, Text: "prop=0xA status=3 aux=1"})
 	table.Flush()
 
-	// Against the flush baseline (status=1 aux=0) both fields changed. Against
-	// the previous arrival only status would have.
+	// aux changed on the first line of the interval only, status on both.
 	if got, want := coveredSignalText(table.Rows()[0]), []string{"3", "1"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("highlighted %#v, want %#v", got, want)
 	}
@@ -552,5 +550,156 @@ func TestSignalTableCountsEveryRejectedRecordUntilReset(t *testing.T) {
 	table.Reset()
 	if got := table.RejectedRecords(); got != 0 {
 		t.Fatalf("RejectedRecords() = %d, want 0 after Reset", got)
+	}
+}
+
+// flushSignalLines applies first and flushes it, then applies rest inside one
+// flush interval and returns the single row of the next flush.
+func flushSignalLines(t *testing.T, table *SignalTable, first string, rest ...string) SignalRow {
+	t.Helper()
+	table.Apply(OutputLogRecord{RawLineNumber: 1, Text: first})
+	table.Flush()
+	for i, text := range rest {
+		table.Apply(OutputLogRecord{RawLineNumber: i + 2, Text: text})
+	}
+	table.Flush()
+	rows := table.Rows()
+	if len(rows) != 1 {
+		t.Fatalf("rows = %#v, want 1", rows)
+	}
+	return rows[0]
+}
+
+// The measured defect of EPIC-034: both ends of the interval hold status=0, so
+// comparing only the ends never sees that status moved.
+func TestSignalTableHighlightsAFieldThatChangedAndRevertedInsideAnInterval(t *testing.T) {
+	row := flushSignalLines(t, newTestSignalTable(t, "prop"),
+		"prop=0xA status=0 aux=5",
+		"prop=0xA status=1 aux=5",
+		"prop=0xA status=0 aux=5",
+	)
+
+	// The span shows the same value as the baseline. The user accepted this: a
+	// highlight means the field moved during the interval.
+	start := strings.Index(row.Record.Text, "status=") + len("status=")
+	want := []HighlightRange{{Start: start, End: start + 1, Color: SignalDiffColor}}
+	if row.Record.RawLineNumber != 3 || !reflect.DeepEqual(row.Highlights, want) {
+		t.Fatalf("row = %#v, want raw line 3 with %#v", row, want)
+	}
+	if got := row.Record.Text[start : start+1]; got != "0" {
+		t.Fatalf("highlighted value %q, want the baseline value 0", got)
+	}
+}
+
+func TestSignalTableHighlightsAFieldChangedOnlyOnAMiddleLine(t *testing.T) {
+	row := flushSignalLines(t, newTestSignalTable(t, "prop"),
+		"prop=0xA mode=a aux=5 seq=1",
+		"prop=0xA mode=a aux=5 seq=2",
+		"prop=0xA mode=b aux=5 seq=3",
+		"prop=0xA mode=a aux=5 seq=4",
+		"prop=0xA mode=a aux=5 seq=5",
+	)
+
+	// aux never moved on any line, so it is not marked.
+	if got, want := coveredSignalText(row), []string{"a", "5"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("highlighted %#v, want %#v (mode then seq)", got, want)
+	}
+	if got := row.Highlights[0].Start; got != strings.Index(row.Record.Text, "mode=")+len("mode=") {
+		t.Fatalf("first highlight starts at %d, want the mode value", got)
+	}
+}
+
+func TestSignalTableForgetsTheChangedFieldsAtFlush(t *testing.T) {
+	table := newTestSignalTable(t, "prop")
+	flushSignalLines(t, table, "prop=0xA status=0", "prop=0xA status=1")
+
+	table.Apply(OutputLogRecord{RawLineNumber: 3, Text: "prop=0xA status=1"})
+	table.Flush()
+
+	if got := table.Rows()[0].Highlights; len(got) != 0 {
+		t.Fatalf("highlights = %#v, want none: nothing changed in this interval", got)
+	}
+}
+
+func TestSignalTableHighlightsAFieldThatLeftAndCameBack(t *testing.T) {
+	row := flushSignalLines(t, newTestSignalTable(t, "prop"),
+		"prop=0xA status=0 aux=5",
+		"prop=0xA aux=5",
+		"prop=0xA status=0 aux=5",
+	)
+
+	if got, want := coveredSignalText(row), []string{"0"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("highlighted %#v, want %#v", got, want)
+	}
+}
+
+func TestSignalTableAccumulatesRepeatedFieldsByOccurrence(t *testing.T) {
+	row := flushSignalLines(t, newTestSignalTable(t, "prop"),
+		"prop=0xA v=1 v=2",
+		"prop=0xA v=1 v=3",
+		"prop=0xA v=1 v=2",
+	)
+
+	start := strings.LastIndex(row.Record.Text, "v=") + len("v=")
+	want := []HighlightRange{{Start: start, End: start + 1, Color: SignalDiffColor}}
+	if !reflect.DeepEqual(row.Highlights, want) {
+		t.Fatalf("highlights = %#v, want only the second v: %#v", row.Highlights, want)
+	}
+}
+
+// A scan still compares a key's last two samples only.
+func TestSignalTableScanDoesNotAccumulateOlderChanges(t *testing.T) {
+	table := newTestSignalTable(t, "prop")
+	table.BeginScan()
+	for i, text := range []string{
+		"prop=0xA status=0 seq=1",
+		"prop=0xA status=1 seq=2",
+		"prop=0xA status=1 seq=3",
+	} {
+		table.Apply(OutputLogRecord{RawLineNumber: i + 1, Text: text})
+	}
+	table.EndScan()
+
+	if got, want := coveredSignalText(table.Rows()[0]), []string{"3"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("highlighted %#v after the scan, want %#v", got, want)
+	}
+
+	// The next live interval compares with the last scanned line.
+	table.Apply(OutputLogRecord{RawLineNumber: 4, Text: "prop=0xA status=0 seq=3"})
+	table.Apply(OutputLogRecord{RawLineNumber: 5, Text: "prop=0xA status=1 seq=3"})
+	table.Flush()
+	if got, want := coveredSignalText(table.Rows()[0]), []string{"1"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("highlighted %#v after the live interval, want %#v", got, want)
+	}
+}
+
+// PRD.md 10: the state of a key must not grow with the number of lines, even
+// when every line brings new field names.
+func TestSignalTableChangedFieldsStayWithinOneLine(t *testing.T) {
+	table := newTestSignalTable(t, "prop")
+	table.Apply(OutputLogRecord{RawLineNumber: 1, Text: "prop=0xA a=0 b=0"})
+	table.Flush()
+
+	for i := range 1000 {
+		text := "prop=0xA f" + strconv.Itoa(i) + "=1 g" + strconv.Itoa(i) + "=2"
+		table.Apply(OutputLogRecord{RawLineNumber: i + 2, Text: text})
+		if got := len(table.entries[0].changed); got > 2 {
+			t.Fatalf("changed fields = %d after line %d, want at most the 2 on that line", got, i+2)
+		}
+	}
+}
+
+// status is the same on the last two lines, so neither the ends of the interval
+// nor its last two lines differ in it.
+func TestSignalTableKeepsARevertedFieldMarkedThroughLaterLines(t *testing.T) {
+	row := flushSignalLines(t, newTestSignalTable(t, "prop"),
+		"prop=0xA status=0 seq=1",
+		"prop=0xA status=1 seq=2",
+		"prop=0xA status=0 seq=3",
+		"prop=0xA status=0 seq=4",
+	)
+
+	if got, want := coveredSignalText(row), []string{"0", "4"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("highlighted %#v, want %#v", got, want)
 	}
 }

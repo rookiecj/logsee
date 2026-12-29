@@ -850,3 +850,28 @@ func TestSignalSeedSkipsADBPrefix(t *testing.T) {
 		t.Fatalf("highlighted %q, want %q", got, want)
 	}
 }
+
+// EPIC-034: three lines inside one flush interval, the middle one differs. The
+// lines reach the table through the live feed jobs, not through a scan.
+func TestSignalLiveFeedHighlightsAFieldThatChangedAndReverted(t *testing.T) {
+	state := newArrivingStdioLoopState(t, "prop=0xA status=0 aux=5\n")
+	if err := state.applySignalSpec("prop", ""); err != nil {
+		t.Fatalf("apply signal spec: %v", err)
+	}
+	scanSignal(t, state)
+
+	for _, line := range []string{"prop=0xA status=1 aux=5\n", "prop=0xA status=0 aux=5\n"} {
+		appendLog(t, state.sourcePath, line)
+		state.pollSignal()
+		scanSignal(t, state)
+	}
+	state.flushSignal()
+
+	rows := state.visibleLogLines()
+	if len(rows) != 1 || rows[0].RawLineNumber != 3 {
+		t.Fatalf("rows = %#v, want one key at raw line 3", rows)
+	}
+	if got, want := highlightedTexts(rows[0], usecase.SignalDiffColor), []string{"0"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("highlighted %#v, want %#v", got, want)
+	}
+}

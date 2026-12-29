@@ -2,8 +2,9 @@ package usecase
 
 import "slices"
 
-// SignalDiffColor marks a value that changed since the last flush. It is not a
-// search color name, so it cannot collide with a user search color.
+// SignalDiffColor marks a value that changed on some line since the row was last
+// flushed, even if it has changed back. It is not a search color name, so it
+// cannot collide with a user search color.
 const SignalDiffColor = "signal"
 
 // SignalRow is the flushed state of one key. Key groups rows and may be
@@ -22,8 +23,8 @@ type SignalTableOptions struct {
 }
 
 // SignalTable holds one row per key, in the order the keys first arrived. It
-// keeps at most two records per key: a baseline and the latest one. The baseline
-// is the last flushed record, or the previous arrival during a scan.
+// keeps at most two records per key, the one shown and the latest one, and the
+// names of the fields that changed between flushes. It keeps no value history.
 type SignalTable struct {
 	options  SignalTableOptions
 	entries  []signalEntry
@@ -35,11 +36,18 @@ type SignalTable struct {
 }
 
 type signalEntry struct {
-	row         SignalRow // row.Record is the baseline if hasBaseline
-	latest      OutputLogRecord
-	hasBaseline bool
-	published   bool // a flush has shown this key at least once
-	pending     bool // a record arrived for this key since its last flush
+	row     SignalRow // during a scan, row.Record is the line before latest
+	latest  OutputLogRecord
+	changed map[signalField]bool // fields of latest to highlight at the next flush
+	scanned bool                 // row.Record holds a line to compare at EndScan
+	pending bool                 // a record arrived since this key's last flush
+}
+
+// signalField names one field of a line. A repeated field is told apart by the
+// order in which it appears.
+type signalField struct {
+	name       string
+	occurrence int
 }
 
 // NewSignalTable returns an empty table.
@@ -54,14 +62,9 @@ func (t *SignalTable) SetLogType(logType LogType) {
 }
 
 // Apply records the latest line of its key without changing Rows. A line with no
-// row key is skipped, and at MaxKeys a new key is rejected. Each arrival pushes
-// the baseline to the record before it until a flush has shown the key, so the
-// key's first appearance reports the change between its last two records. That
-// is what a forward scan does, and a key that arrives as a burst before any
-// flush needs the same treatment: comparing against its first record instead
-// would report "unchanged" for a value that left and came back. Once a flush has
-// shown the key the base is that flush, so everything that changed inside an
-// interval shows at once.
+// row key is skipped, and at MaxKeys a new key is rejected. Each line is compared
+// with the line before it, so a value that changes and changes back between two
+// flushes is still marked. A scan compares a key's last two lines only.
 func (t *SignalTable) Apply(record OutputLogRecord) {
 	key, ok := t.options.Spec.RowKey(record.Text)
 	if !ok {
@@ -69,9 +72,10 @@ func (t *SignalTable) Apply(record OutputLogRecord) {
 	}
 	if i, ok := t.index[key]; ok {
 		entry := &t.entries[i]
-		if t.scanning || !entry.published {
-			entry.row.Record = entry.latest
-			entry.hasBaseline = true
+		if t.scanning {
+			entry.row.Record, entry.scanned = entry.latest, true
+		} else {
+			entry.changed = t.changedFields(entry.changed, entry.latest.Text, record.Text)
 		}
 		entry.latest = record
 		entry.pending, t.pending = true, true
@@ -87,10 +91,11 @@ func (t *SignalTable) Apply(record OutputLogRecord) {
 }
 
 // Flush publishes the latest record of each key that received one and highlights
-// the values that differ from the baseline. It does nothing during a scan, or
-// when no record arrived since the last flush. A key that received nothing is
-// left alone, so its row keeps the record it shows and the highlight that marks
-// what changed in it; news about one key is no reason to erase another's.
+// the fields that changed since the key's last flush. It does nothing during a
+// scan, or when no record arrived since the last flush. A key that received
+// nothing is left alone, so its row keeps the record it shows and the highlight
+// that marks what changed in it; news about one key is no reason to erase
+// another's.
 func (t *SignalTable) Flush() {
 	if t.scanning || !t.pending {
 		return
@@ -102,12 +107,9 @@ func (t *SignalTable) Flush() {
 			continue
 		}
 		entry.pending = false
-		entry.row.Highlights = nil
-		if entry.hasBaseline {
-			entry.row.Highlights = t.diff(entry.row.Record.Text, entry.latest.Text)
-		}
 		entry.row.Record = entry.latest
-		entry.hasBaseline, entry.published = true, true
+		entry.row.Highlights = t.highlights(entry.latest.Text, entry.changed)
+		entry.changed = nil
 	}
 	t.flushed = len(t.entries)
 }
@@ -127,6 +129,13 @@ func (t *SignalTable) EndScan() {
 		return
 	}
 	t.scanning = false
+	for i := range t.entries {
+		entry := &t.entries[i]
+		if entry.scanned {
+			entry.changed = t.changedFields(nil, entry.row.Record.Text, entry.latest.Text)
+			entry.scanned = false
+		}
+	}
 	t.pending = true // BeginScan hid the rows, so publish even without arrivals
 	t.Flush()
 }
@@ -163,34 +172,57 @@ func (t *SignalTable) Reset() {
 	t.rejected = 0
 }
 
-// diff returns the value spans of latest that differ from baseline. Repeated
-// fields are paired in the order they appear. A field missing from latest has no
-// span to highlight.
-func (t *SignalTable) diff(baseline, latest string) []HighlightRange {
-	if baseline == latest {
-		return nil
+// changedFields returns the fields of line that differ from previous, plus those
+// of changed that line still has. A field that line lacks can be dropped: it has
+// no span to mark, and if it comes back it is new again. So the result is never
+// larger than one line.
+func (t *SignalTable) changedFields(changed map[signalField]bool, previous, line string) map[signalField]bool {
+	if previous == line {
+		return changed
 	}
 	ignoreCase := t.options.Spec.ignoreCase
-	previous := map[string][]string{}
-	for _, pair := range t.options.Spec.ComparablePairs(baseline) {
-		field := normalizeComparable(pair.Key, ignoreCase)
-		previous[field] = append(previous[field], pair.Value)
+	values := map[signalField]string{}
+	t.eachField(previous, func(field signalField, pair KVPair) {
+		values[field] = pair.Value
+	})
+	var next map[signalField]bool
+	t.eachField(line, func(field signalField, pair KVPair) {
+		value, ok := values[field]
+		if ok && !changed[field] && equalFilterValue(value, pair.Value, ignoreCase) {
+			return
+		}
+		if next == nil {
+			next = map[signalField]bool{}
+		}
+		next[field] = true
+	})
+	return next
+}
+
+// highlights returns the value spans of the changed fields of line.
+func (t *SignalTable) highlights(line string, changed map[signalField]bool) []HighlightRange {
+	if len(changed) == 0 {
+		return nil
 	}
 	var highlights []HighlightRange
-	for _, pair := range t.options.Spec.ComparablePairs(latest) {
-		field := normalizeComparable(pair.Key, ignoreCase)
-		values := previous[field]
-		if len(values) > 0 {
-			previous[field] = values[1:]
-			if equalFilterValue(values[0], pair.Value, ignoreCase) {
-				continue
-			}
+	t.eachField(line, func(field signalField, pair KVPair) {
+		if changed[field] {
+			highlights = append(highlights, HighlightRange{
+				Start: pair.ValueStart,
+				End:   pair.ValueEnd,
+				Color: SignalDiffColor,
+			})
 		}
-		highlights = append(highlights, HighlightRange{
-			Start: pair.ValueStart,
-			End:   pair.ValueEnd,
-			Color: SignalDiffColor,
-		})
-	}
+	})
 	return highlights
+}
+
+// eachField visits the comparable pairs of line in the order they appear.
+func (t *SignalTable) eachField(line string, visit func(signalField, KVPair)) {
+	seen := map[string]int{}
+	for _, pair := range t.options.Spec.ComparablePairs(line) {
+		name := normalizeComparable(pair.Key, t.options.Spec.ignoreCase)
+		visit(signalField{name: name, occurrence: seen[name]}, pair)
+		seen[name]++
+	}
 }
