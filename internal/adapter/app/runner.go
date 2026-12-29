@@ -234,7 +234,9 @@ func buildInitialFrame(ctx context.Context, session usecase.InputSession, source
 	if err != nil {
 		return tui.Frame{}, err
 	}
-	state.applyStartupSignal(signal)
+	if err := state.startSignalMode(signal); err != nil {
+		return tui.Frame{}, err
+	}
 	if err := state.scanSignalSource(ctx); err != nil {
 		return tui.Frame{}, fmt.Errorf("scan signal source: %w", err)
 	}

@@ -127,3 +127,32 @@ func TestRunUsesTTYInputForPipedStdioBubbleTea(t *testing.T) {
 		t.Fatalf("captured key input = %q, want /dev/tty input", capturedKeys)
 	}
 }
+
+// A bad signal flag is a command line error, like a bad --log-type: the fix is
+// in the shell, so the shell reports it.
+func TestRunReportsInvalidSignalFlags(t *testing.T) {
+	cases := []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--signal-mode", "prop,-time_ns"}, "-time_ns belongs in --fields"},
+		{[]string{"--signal-mode", "prop,"}, `invalid --signal-mode "prop,"`},
+		{[]string{"--fields", "status"}, "--fields needs --signal-mode"},
+		{[]string{"--fields="}, "--fields needs --signal-mode"},
+		{[]string{"--signal-mode=", "--fields", "status"}, "--fields needs --signal-mode"},
+		{[]string{"--signal-mode", "prop", "--fields", "prop"}, `invalid --fields "prop"`},
+		{[]string{"--ignore-case", "--signal-mode", "prop", "--fields", "-PROP"}, "cannot be excluded"},
+	}
+	for _, tt := range cases {
+		var stdout, stderr bytes.Buffer
+		code := runWithDeps(tt.args, strings.NewReader(""), &stdout, &stderr, commandDeps{
+			runApp: func(context.Context, cli.Options, io.Reader, io.Writer, app.RunOptions) error {
+				t.Errorf("%q: the app must not start", tt.args)
+				return nil
+			},
+		})
+		if code != 2 || stdout.Len() != 0 || !strings.Contains(stderr.String(), tt.want) {
+			t.Errorf("%q: code = %d, stdout = %q, stderr = %q, want 2 and %q", tt.args, code, stdout.String(), stderr.String(), tt.want)
+		}
+	}
+}

@@ -4,6 +4,8 @@ import (
 	"flag"
 	"fmt"
 	"io"
+
+	"logsee/internal/usecase"
 )
 
 type Options struct {
@@ -13,7 +15,6 @@ type Options struct {
 	LogType    string
 	SignalMode string
 	Fields     string
-	FieldsSet  bool // --fields was given, even with an empty value
 	IgnoreCase bool
 	Version    bool
 }
@@ -34,10 +35,10 @@ Options:
 
 Signal mode examples:
   --signal-mode prop,client_id           prop,client_id 값이 같은 로그를 한 행으로 묶는다
-  --fields status                        status만 비교
-  --fields -cookie                       cookie를 뺀 모든 필드를 비교
-  --fields status,-status                비교 없음. 키로 묶기만 한다
-  --fields status,-cookie                status만 비교. -cookie는 아무 일도 하지 않는다
+  --signal-mode prop --fields status          status만 비교
+  --signal-mode prop --fields -cookie         cookie를 뺀 모든 필드를 비교
+  --signal-mode prop --fields status,-status  비교 없음. 키로 묶기만 한다
+  --signal-mode prop --fields status,-cookie  status만 비교. -cookie는 아무 일도 하지 않는다
   logsee --signal-mode prop --fields -time_ns,-cookie app.log
 `
 
@@ -52,14 +53,11 @@ func ParseArgs(args []string) (Options, error) {
 	if err := flags.Parse(args); err != nil {
 		return Options{}, err
 	}
-	// An empty --fields= is still a flag the user typed.
-	flags.Visit(func(f *flag.Flag) {
-		if f.Name == "fields" {
-			options.FieldsSet = true
-		}
-	})
 	if options.LogType != "" && !isSupportedLogType(options.LogType) {
 		return Options{}, fmt.Errorf("invalid --log-type %q: supported values are auto, plain, adb, and kernel", options.LogType)
+	}
+	if err := checkSignalFlags(flags, options); err != nil {
+		return Options{}, err
 	}
 
 	remaining := flags.Args()
@@ -70,6 +68,28 @@ func ParseArgs(args []string) (Options, error) {
 		options.InputPath = remaining[0]
 	}
 	return options, nil
+}
+
+// checkSignalFlags checks the syntax of --signal-mode and --fields. Whether the
+// named fields occur in the input is not checked: the input is not read yet.
+func checkSignalFlags(flags *flag.FlagSet, options Options) error {
+	if options.SignalMode == "" {
+		// An empty --fields= is still a flag the user typed.
+		given := false
+		flags.Visit(func(f *flag.Flag) { given = given || f.Name == "fields" })
+		if given {
+			return fmt.Errorf("--fields needs --signal-mode")
+		}
+		return nil
+	}
+	spec, err := usecase.ParseSignalSpec(options.SignalMode, options.IgnoreCase)
+	if err != nil {
+		return fmt.Errorf("invalid --signal-mode %q: %w", options.SignalMode, err)
+	}
+	if _, err := spec.WithFields(options.Fields); err != nil {
+		return fmt.Errorf("invalid --fields %q: %w", options.Fields, err)
+	}
+	return nil
 }
 
 func newFlagSet(options *Options) *flag.FlagSet {

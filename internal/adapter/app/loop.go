@@ -74,7 +74,9 @@ func runInteractiveLoop(ctx context.Context, session usecase.InputSession, sourc
 		state.readState = tui.ReadStateRead
 		defer stream.cancel()
 	}
-	state.applyStartupSignal(signal)
+	if err := state.startSignalMode(signal); err != nil {
+		return err
+	}
 	if err := writeFrame(output, state.renderFrame()); err != nil {
 		return err
 	}
@@ -451,8 +453,9 @@ const (
 	// signalMaxKeys caps the signal rows (design spec 7.6).
 	signalMaxKeys       = 2000
 	signalKeyCapMessage = "signal key limit reached; new keys are ignored"
-	// Short, because the statusbar drops a message that does not fit.
-	signalModeOffMessage = "keys come from --signal-mode"
+	// Only the flag name: the statusbar drops a message that does not fit, and
+	// 80 columns leave 13 characters or fewer.
+	signalModeOffMessage = "--signal-mode"
 )
 
 func (s *loopState) signalActive() bool {
@@ -464,10 +467,10 @@ func (s *loopState) signalActive() bool {
 func (s *loopState) applySignalSpec(keys, fields string) error {
 	spec, err := usecase.ParseSignalSpec(keys, s.session.IgnoreCase)
 	if err != nil {
-		return fmt.Errorf("--signal-mode: %w", err)
+		return err
 	}
 	if spec, err = spec.WithFields(fields); err != nil {
-		return fmt.Errorf("--fields: %w", err)
+		return err
 	}
 	return s.setSignalSpec(spec)
 }
@@ -507,27 +510,21 @@ func (s *loopState) setSignalSpec(spec usecase.SignalSpec) error {
 
 // signalStartup holds the signal values of the command line.
 type signalStartup struct {
-	keys      string // --signal-mode
-	fields    string // --fields
-	hasFields bool
+	keys   string // --signal-mode
+	fields string // --fields
 }
 
 func startupSignal(options cli.Options) signalStartup {
-	return signalStartup{keys: options.SignalMode, fields: options.Fields, hasFields: options.FieldsSet}
+	return signalStartup{keys: options.SignalMode, fields: options.Fields}
 }
 
-// applyStartupSignal applies --signal-mode and --fields. A bad value must not
-// stop the program: signal mode stays off and the statusbar says why.
-func (s *loopState) applyStartupSignal(signal signalStartup) {
+// startSignalMode turns signal mode on when --signal-mode was given. The command
+// line parser has already rejected bad values.
+func (s *loopState) startSignalMode(signal signalStartup) error {
 	if signal.keys == "" {
-		if signal.hasFields {
-			s.setPersistentRuntimeMessage("--fields needs --signal-mode")
-		}
-		return
+		return nil
 	}
-	if err := s.applySignalSpec(signal.keys, signal.fields); err != nil {
-		s.setPersistentRuntimeMessage(err.Error())
-	}
+	return s.applySignalSpec(signal.keys, signal.fields)
 }
 
 func (s *loopState) clearSignalMode() {

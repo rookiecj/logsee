@@ -262,19 +262,17 @@ func TestParseAcceptsSignalModeAndFields(t *testing.T) {
 		if err != nil {
 			t.Fatalf("parse %q: %v", args, err)
 		}
-		if options.SignalMode != "prop,client_id" || options.Fields != "-time_ns,-cookie" || !options.FieldsSet || options.InputPath != "android.log" {
+		if options.SignalMode != "prop,client_id" || options.Fields != "-time_ns,-cookie" || options.InputPath != "android.log" {
 			t.Fatalf("parse %q = %+v", args, options)
 		}
 	}
 }
 
-func TestParseMarksAnEmptyFieldsValueAsGiven(t *testing.T) {
-	options, err := ParseArgs([]string{"--fields="})
-	if err != nil || !options.FieldsSet {
-		t.Fatalf("options = %+v, err = %v, want FieldsSet", options, err)
-	}
-	if options, _ := ParseArgs(nil); options.FieldsSet {
-		t.Fatal("FieldsSet without --fields")
+// Only syntax is checked. A field that no log line carries is not an error,
+// and the input is not read here.
+func TestParseAcceptsSignalFieldsThatMayBeAbsentFromTheInput(t *testing.T) {
+	if _, err := ParseArgs([]string{"--signal-mode", "no_such_key", "--fields", "no_such_field,-other", "missing.log"}); err != nil {
+		t.Fatalf("parse: %v", err)
 	}
 }
 

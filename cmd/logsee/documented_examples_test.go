@@ -6,7 +6,6 @@ import (
 
 	"logsee/internal/adapter/cli"
 	"logsee/internal/adapter/tui"
-	"logsee/internal/usecase"
 )
 
 // Every signal flag example in the usage text and the help modal runs as
@@ -50,23 +49,9 @@ func TestDocumentedSignalExamplesRunUnquoted(t *testing.T) {
 			if options.InputPath != "" && !strings.HasSuffix(options.InputPath, ".log") {
 				t.Errorf("%s: %q leaves the stray word %q", name, example, options.InputPath)
 			}
-			keys := options.SignalMode
-			if keys == "" {
-				keys = "unused_key"
-			} else {
-				seen["--signal-mode"] = true
-			}
-			spec, err := usecase.ParseSignalSpec(keys, false)
-			if err != nil {
-				t.Errorf("%s: %q: keys: %v", name, example, err)
-				continue
-			}
-			if options.FieldsSet {
-				seen["--fields"] = true
-				if _, err := spec.WithFields(options.Fields); err != nil {
-					t.Errorf("%s: %q: fields: %v", name, example, err)
-				}
-			}
+			// ParseArgs has checked both values, --fields without keys included.
+			seen["--signal-mode"] = seen["--signal-mode"] || options.SignalMode != ""
+			seen["--fields"] = seen["--fields"] || options.Fields != ""
 		}
 		for _, flag := range []string{"--signal-mode", "--fields"} {
 			if !seen[flag] {

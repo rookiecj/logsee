@@ -433,7 +433,7 @@ func TestSignalHighlightsALateStdioDump(t *testing.T) {
 
 func TestTeaLoopStartupSignalHighlightsAStdioBurstThatLandsAfterInit(t *testing.T) {
 	state := newArrivingStdioLoopState(t, "")
-	state.applyStartupSignal(signalStartup{keys: "prop"})
+	mustStartSignal(t, state, signalStartup{keys: "prop"})
 	jobs := newSourceJobs(context.Background(), state.sourcePath)
 	t.Cleanup(jobs.Close)
 	model := teaLoopModel{ctx: context.Background(), state: state, jobs: jobs}
@@ -615,7 +615,7 @@ func pumpSignal(t *testing.T, model tea.Model, cmd tea.Cmd, done func() bool) te
 func teaSignalModel(t *testing.T, spec string) teaLoopModel {
 	t.Helper()
 	state := newPlainLoopState(t, distinctKeyLines(30))
-	state.applyStartupSignal(signalStartup{keys: spec})
+	mustStartSignal(t, state, signalStartup{keys: spec})
 	jobs := newSourceJobs(context.Background(), state.sourcePath)
 	t.Cleanup(jobs.Close)
 	return teaLoopModel{ctx: context.Background(), state: state, jobs: jobs}

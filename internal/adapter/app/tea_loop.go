@@ -64,7 +64,9 @@ func runBubbleTeaLoop(ctx context.Context, session usecase.InputSession, sourceP
 		state.readState = tui.ReadStateRead
 		defer stream.cancel()
 	}
-	state.applyStartupSignal(signal)
+	if err := state.startSignalMode(signal); err != nil {
+		return err
+	}
 	defer state.dropSignalFeed()
 
 	jobs := newSourceJobs(ctx, sourcePath)
