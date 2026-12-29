@@ -9,7 +9,6 @@ import (
 	"sync"
 
 	"logsee/internal/adapter/filesystem"
-	"logsee/internal/adapter/tui"
 	"logsee/internal/port"
 	"logsee/internal/usecase"
 )
@@ -368,7 +367,6 @@ type signalFeed struct {
 	logType usecase.LogType // type that the active filter was compiled for
 	next    int             // first raw line that is not applied as a complete line
 	partial string          // applied text of line next while it had no newline
-	mark    int             // next as the previous flush tick saw it
 
 	scanning, due, busy bool
 	cancel              context.CancelFunc
@@ -558,65 +556,12 @@ func (s *loopState) applySignalResult(result signalResult) {
 	}
 	feed.next, feed.partial = result.next, result.partial
 	feed.due = feed.due || result.more
-	if !result.more && !s.signalScanAwaitsContent() {
-		s.endSignalScan()
+	if feed.scanning && !result.more {
+		feed.scanning = false
+		s.signalTable.EndScan()
+		s.navigation.SetOutputCount(s.signalTable.Len())
 	}
 	s.noteSignalKeyCap()
-}
-
-// signalStreamArriving reports whether a stdio stream is still being copied into
-// the SOT. It reads the runtime's own record of the stream, not
-// InputSession.Progress, whose EOF is true for every file session because such a
-// session has no progress to report (internal/usecase/input.go:142-145).
-// newLoopState starts at ReadStateEOF, so a file session never reports an
-// arriving stream.
-func (s *loopState) signalStreamArriving() bool {
-	return s.readState == tui.ReadStateRead
-}
-
-// signalScanAwaitsContent reports whether reaching the end of the source proves
-// nothing yet, so the scan must stay open. Two cases say it does. A scan that
-// has read no line at all has seen an empty source, and the content it exists to
-// absorb is still to come; this holds for a file created empty as much as for a
-// stdio SOT that the stream has not reached. And while a stdio stream is still
-// being copied, the rest of the burst is on its way. Ending the scan in either
-// case leaves the records to the live phase, where a key's first flush has no
-// baseline to compare against, so a burst that lands inside one flush interval
-// shows nothing.
-func (s *loopState) signalScanAwaitsContent() bool {
-	feed := s.signalFeed
-	return feed != nil && (feed.next <= 1 || s.signalStreamArriving())
-}
-
-// endSignalScan leaves the scan phase and publishes one row per key, each with
-// the change between its last two records.
-func (s *loopState) endSignalScan() {
-	feed := s.signalFeed
-	if feed == nil || !feed.scanning {
-		return
-	}
-	feed.scanning = false
-	s.signalTable.EndScan()
-	s.navigation.SetOutputCount(s.signalTable.Len())
-}
-
-// settleSignalScan ends a scan that waits only for more of an arriving stdio
-// stream. The flush tick is the settle point: the feed is idle and the stream
-// delivered no line during the whole interval, so the burst has ended. A stream
-// that keeps delivering keeps the scan open, exactly as a large file does.
-// Silence before the first line settles nothing, because a dump may answer late,
-// as `adb logcat -d` does; such a scan ends on the catch-up after its first
-// line instead.
-func (s *loopState) settleSignalScan() {
-	feed := s.signalFeed
-	if feed == nil || !feed.scanning || feed.due || feed.busy || feed.next <= 1 {
-		return
-	}
-	if feed.mark != feed.next {
-		feed.mark = feed.next
-		return
-	}
-	s.endSignalScan()
 }
 
 // scanSignalSource feeds every line that has not been applied yet, and returns

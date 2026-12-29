@@ -250,8 +250,13 @@ func TestSignalTableIgnoredRecordsKeepHighlights(t *testing.T) {
 	}
 }
 
-// A highlight lasts until the next flush that has something new to show.
-func TestSignalTableFlushWithArrivalClearsOlderHighlights(t *testing.T) {
+// A highlight belongs to the record its row shows, so a flush that another key
+// triggered leaves it alone. The row still holds the same record, and the change
+// it marks is still the change between that record and the one before it.
+// Replaces TestSignalTableFlushWithArrivalClearsOlderHighlights, which asserted
+// the opposite: see the BUG-018 round-2 report for why that erase is not
+// required by PRD.md 7.9 and is what hid a burst spanning several flushes.
+func TestSignalTableKeepsHighlightOfAKeyThatReceivedNothing(t *testing.T) {
 	table := newTestSignalTable(t, "prop")
 	table.Apply(OutputLogRecord{RawLineNumber: 1, Text: "prop=0xA status=0"})
 	table.Flush()
@@ -262,8 +267,55 @@ func TestSignalTableFlushWithArrivalClearsOlderHighlights(t *testing.T) {
 	table.Flush()
 
 	rows := table.Rows()
-	if len(rows) != 2 || len(rows[0].Highlights) != 0 {
-		t.Fatalf("rows = %#v, want 2 rows and no highlight left on the first", rows)
+	if len(rows) != 2 {
+		t.Fatalf("rows = %#v, want 2 rows", rows)
+	}
+	if got, want := coveredSignalText(rows[0]), []string{"1"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("first row highlighted %#v after a flush it got no record in, want %#v", got, want)
+	}
+	if len(rows[1].Highlights) != 0 {
+		t.Fatalf("second row highlighted %#v, want none on a key's first record", rows[1].Highlights)
+	}
+}
+
+// A burst that lands inside one flush interval is the BUG-018 shape seen from
+// the table. The key's first record has nothing to compare against, so the next
+// one in the same interval becomes the comparison, exactly as it does during a
+// forward scan. Without this, a source that was empty when the table was built
+// shows a bare list of last lines.
+func TestSignalTableBurstInsideOneIntervalDiffsTheFirstArrival(t *testing.T) {
+	table := newTestSignalTable(t, "prop")
+
+	table.Apply(OutputLogRecord{RawLineNumber: 1, Text: "prop=0xA status=0 aux=1"})
+	table.Apply(OutputLogRecord{RawLineNumber: 2, Text: "prop=0xA status=1 aux=1"})
+	table.Flush()
+
+	rows := table.Rows()
+	if len(rows) != 1 || rows[0].Record.RawLineNumber != 2 {
+		t.Fatalf("rows = %#v, want one row holding raw line 2", rows)
+	}
+	if got, want := coveredSignalText(rows[0]), []string{"1"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("highlighted %#v, want %#v", got, want)
+	}
+}
+
+// Once a key has a baseline, the comparison base is the last flush, not the
+// previous arrival, so everything that changed inside the interval shows at once
+// (PRD.md 7.9). Only a key's first baseline comes from an arrival.
+func TestSignalTableKeepsTheFlushBaselineAfterTheFirstOne(t *testing.T) {
+	table := newTestSignalTable(t, "prop")
+	table.Apply(OutputLogRecord{RawLineNumber: 1, Text: "prop=0xA status=0 aux=0"})
+	table.Apply(OutputLogRecord{RawLineNumber: 2, Text: "prop=0xA status=1 aux=0"})
+	table.Flush()
+
+	table.Apply(OutputLogRecord{RawLineNumber: 3, Text: "prop=0xA status=2 aux=1"})
+	table.Apply(OutputLogRecord{RawLineNumber: 4, Text: "prop=0xA status=3 aux=1"})
+	table.Flush()
+
+	// Against the flush baseline (status=1 aux=0) both fields changed. Against
+	// the previous arrival only status would have.
+	if got, want := coveredSignalText(table.Rows()[0]), []string{"3", "1"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("highlighted %#v, want %#v", got, want)
 	}
 }
 

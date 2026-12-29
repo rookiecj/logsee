@@ -38,6 +38,7 @@ type signalEntry struct {
 	row         SignalRow // row.Record is the baseline if hasBaseline
 	latest      OutputLogRecord
 	hasBaseline bool
+	pending     bool // a record arrived for this key since its last flush
 }
 
 // NewSignalTable returns an empty table.
@@ -46,8 +47,12 @@ func NewSignalTable(options SignalTableOptions) *SignalTable {
 }
 
 // Apply records the latest line of its key without changing Rows. A line with no
-// row key is skipped, and at MaxKeys a new key is rejected. During a scan, the
-// previous record of the key becomes its baseline.
+// row key is skipped, and at MaxKeys a new key is rejected. The previous record
+// of the key becomes its baseline during a scan, and also when the key has no
+// baseline yet: a key's first record has nothing to compare against, so the next
+// one is its comparison, whether it arrives during the scan or inside the first
+// flush interval. Past that first baseline the comparison base is the last
+// flush, so everything that changed inside an interval shows at once.
 func (t *SignalTable) Apply(record OutputLogRecord) {
 	key, ok := t.options.Spec.RowKey(record.Text)
 	if !ok {
@@ -55,12 +60,12 @@ func (t *SignalTable) Apply(record OutputLogRecord) {
 	}
 	if i, ok := t.index[key]; ok {
 		entry := &t.entries[i]
-		if t.scanning {
+		if t.scanning || !entry.hasBaseline {
 			entry.row.Record = entry.latest
 			entry.hasBaseline = true
 		}
 		entry.latest = record
-		t.pending = true
+		entry.pending, t.pending = true, true
 		return
 	}
 	if len(t.entries) >= t.options.MaxKeys {
@@ -68,13 +73,15 @@ func (t *SignalTable) Apply(record OutputLogRecord) {
 		return
 	}
 	t.index[key] = len(t.entries)
-	t.entries = append(t.entries, signalEntry{row: SignalRow{Key: key}, latest: record})
+	t.entries = append(t.entries, signalEntry{row: SignalRow{Key: key}, latest: record, pending: true})
 	t.pending = true
 }
 
-// Flush publishes the latest record of each key and highlights the values that
-// differ from the baseline. It does nothing during a scan, or when no record
-// arrived since the last flush, so highlights stay until there is news.
+// Flush publishes the latest record of each key that received one and highlights
+// the values that differ from the baseline. It does nothing during a scan, or
+// when no record arrived since the last flush. A key that received nothing is
+// left alone, so its row keeps the record it shows and the highlight that marks
+// what changed in it; news about one key is no reason to erase another's.
 func (t *SignalTable) Flush() {
 	if t.scanning || !t.pending {
 		return
@@ -82,6 +89,10 @@ func (t *SignalTable) Flush() {
 	t.pending = false
 	for i := range t.entries {
 		entry := &t.entries[i]
+		if !entry.pending {
+			continue
+		}
+		entry.pending = false
 		entry.row.Highlights = nil
 		if entry.hasBaseline {
 			entry.row.Highlights = t.diff(entry.row.Record.Text, entry.latest.Text)
