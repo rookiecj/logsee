@@ -453,9 +453,10 @@ const (
 	// signalMaxKeys caps the signal rows (design spec 7.6).
 	signalMaxKeys       = 2000
 	signalKeyCapMessage = "signal key limit reached; new keys are ignored"
-	// Only the flag name: the statusbar drops a message that does not fit, and
-	// 80 columns leave 13 characters or fewer.
-	signalModeOffMessage = "--signal-mode"
+	// Key fields come from the command line. The flag name is left out because
+	// the statusbar drops a message that does not fit, and at 80 columns a
+	// small file leaves 13 characters and a 10,000 line file 9.
+	signalModeOffMessage = "CLI keys"
 )
 
 func (s *loopState) signalActive() bool {

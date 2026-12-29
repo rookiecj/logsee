@@ -2324,16 +2324,17 @@ func TestLoopSignalKeyAppliesFieldsAndKeepsKeyFields(t *testing.T) {
 	}
 }
 
-func TestLoopSignalKeyWithModeOffPointsAtSignalModeFlag(t *testing.T) {
+func TestLoopSignalKeyWithModeOffSaysKeysComeFromTheCommandLine(t *testing.T) {
 	state := newPlainLoopState(t, []string{"prop=0xA status=0"})
-	state.resize(120, 10)
+	// The ordinary 80 column case: the statusbar drops a message that does not fit.
+	state.resize(80, 10)
 
 	state.handleLogListInput(context.Background(), loopInput{event: loopEventSignalInput, text: "s"})
 
 	if state.signalActive() || state.focus != loopFocusLogList {
 		t.Fatalf("active = %v, focus = %v, want off and no input", state.signalActive(), state.focus)
 	}
-	if frame := tui.FrameText(state.renderFrame()); !strings.Contains(frame, "msg:--signal-mode") {
+	if frame := tui.FrameText(state.renderFrame()); !strings.Contains(frame, "msg:CLI keys") {
 		t.Fatalf("frame = %q, want the pointer in the statusbar", frame)
 	}
 	if !state.runtimeMessageTransient {
