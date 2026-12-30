@@ -196,11 +196,7 @@ func (s *NavigationState) moveHome() {
 }
 
 func (s *NavigationState) moveToLast(enableFollow bool) {
-	if s.outputCount == 0 {
-		s.normalize()
-		return
-	}
-	s.cursorOutputIndex = s.lastOutputIndex()
+	s.cursorOutputIndex = max(0, s.lastOutputIndex())
 	s.scrollOffset = s.maxScrollOffset()
 	s.follow = enableFollow && !s.followDisabled
 }
@@ -211,14 +207,13 @@ func (s *NavigationState) afterManualMove() {
 }
 
 func (s *NavigationState) normalize() {
+	if s.followDisabled {
+		s.follow = false
+	}
 	if s.outputCount == 0 {
 		s.cursorOutputIndex = 0
 		s.scrollOffset = 0
-		s.follow = false
 		return
-	}
-	if s.followDisabled {
-		s.follow = false
 	}
 
 	s.cursorOutputIndex = clamp(s.cursorOutputIndex, 0, s.lastOutputIndex())

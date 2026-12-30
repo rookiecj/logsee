@@ -888,6 +888,34 @@ func MaxHorizontalOffset(logs []LogLineModel, width int) int {
 	return maxOffset
 }
 
+// HorizontalTabOffset steps between field starts and every 20 graphemes
+// within a field. Offsets are display cells, as required by the renderer.
+func HorizontalTabOffset(logType usecase.LogType, text string, offset int, backwards bool) int {
+	const tabSize = 20
+	cell, end, previous := 0, 0, 0
+	for _, field := range usecase.LogColumns(logType, text) {
+		cell += uniseg.StringWidth(text[end:field.Start])
+		end = field.End
+		g := uniseg.NewGraphemes(text[field.Start:end])
+		for count := 0; g.Next(); count++ {
+			if count%tabSize == 0 {
+				if backwards && cell >= offset {
+					return previous
+				}
+				if !backwards && cell > offset {
+					return cell
+				}
+				previous = cell
+			}
+			cell += g.Width()
+		}
+	}
+	if backwards {
+		return previous
+	}
+	return offset
+}
+
 func horizontalTextWindow(text string, width, offset int) (int, int) {
 	offset = max(0, offset)
 	width = max(0, width)

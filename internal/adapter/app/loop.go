@@ -56,6 +56,7 @@ const (
 	loopEventHorizontalLeft
 	loopEventHorizontalRight
 	loopEventTab
+	loopEventShiftTab
 	loopEventSignalInput
 	loopEventSignalFreeze
 )
@@ -824,8 +825,10 @@ func (s *loopState) handleLogListInput(ctx context.Context, input loopInput) (bo
 		s.wrapOffset = 0
 	case loopEventHorizontalLeft:
 		return s.scrollHorizontal(-1), false
-	case loopEventHorizontalRight, loopEventTab:
+	case loopEventHorizontalRight:
 		return s.scrollHorizontal(1), false
+	case loopEventTab, loopEventShiftTab:
+		return s.scrollHorizontalByColumn(input.event == loopEventShiftTab), false
 	case loopEventSpacePick:
 		if s.background && s.pendingSelect {
 			s.intentRevision++
@@ -1046,12 +1049,27 @@ func (s *loopState) scrollHorizontal(delta int) bool {
 		}
 		return s.horizontalOffset != oldOffset
 	}
-	maxOffset := tui.MaxHorizontalOffset(s.visibleLogLines(), s.width)
+	maxOffset := max(oldOffset, tui.MaxHorizontalOffset(s.visibleLogLines(), s.width))
 	s.horizontalOffset += delta
 	if s.horizontalOffset > maxOffset {
 		s.horizontalOffset = maxOffset
 	}
 	return s.horizontalOffset != oldOffset
+}
+
+func (s *loopState) scrollHorizontalByColumn(backwards bool) bool {
+	if s.wrap {
+		return false
+	}
+	for _, line := range s.visibleLogLines() {
+		if line.Cursor {
+			offset := tui.HorizontalTabOffset(s.logType, line.Text, s.horizontalOffset, backwards)
+			changed := offset != s.horizontalOffset
+			s.horizontalOffset = offset
+			return changed
+		}
+	}
+	return false
 }
 
 func (s *loopState) copySelection(ctx context.Context) {
@@ -1292,6 +1310,10 @@ func namedLoopEvent(token string) loopEvent {
 		return loopEventHorizontalLeft
 	case "<Right>":
 		return loopEventHorizontalRight
+	case "<Tab>":
+		return loopEventTab
+	case "<ShiftTab>":
+		return loopEventShiftTab
 	default:
 		return loopEventUnknown
 	}

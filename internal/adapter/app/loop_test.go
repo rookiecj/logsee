@@ -1429,7 +1429,7 @@ func TestInteractiveLoopHorizontalScrollRightAndLeftWhenWrapOff(t *testing.T) {
 	logPath := writeLoopLog(t, "abcdefghij\nsecond\nxy\n")
 
 	var stdout bytes.Buffer
-	err := Run(context.Background(), cli.Options{InputPath: logPath}, strings.NewReader("l\thq"), &stdout, RunOptions{
+	err := Run(context.Background(), cli.Options{InputPath: logPath}, strings.NewReader("llhq"), &stdout, RunOptions{
 		Width:       10,
 		Height:      6,
 		HomeDir:     t.TempDir(),
@@ -1450,7 +1450,7 @@ func TestInteractiveLoopHorizontalScrollRightAndLeftWhenWrapOff(t *testing.T) {
 		}
 	}
 	if strings.Contains(frame, "1   abcdef\n") || strings.Contains(frame, "1   cdefgh\n") {
-		t.Fatalf("final frame %q did not settle at horizontal offset 1 after l, Tab, h", frame)
+		t.Fatalf("final frame %q did not settle at horizontal offset 1 after llh", frame)
 	}
 }
 

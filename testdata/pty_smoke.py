@@ -39,16 +39,25 @@ def run_case(stream):
         metrics = {'stream':stream}
         try:
             wait('FILTER INPUT')
+            wait('follow:on')
             if stream:
                 wait('auto~')
                 raw = '11-20 12:34:56.789 123 456 E Tag: error 한글😀\r\n'.encode()
                 began = time.monotonic(); os.write(w, raw); wait('한글😀', 1)
                 metrics['idle_line_ms'] = round((time.monotonic()-began)*1000, 2)
                 assert out.read_bytes()==raw
+                os.write(w, b'11-20 12:34:57.789 123 456 I Tag: second\n')
+                wait('lines:2/2')
+                os.write(master, b'\x1b[A')
+                wait('lines:1/2')
+                wait('follow:off')
+                os.write(w, b'11-20 12:34:58.789 123 456 I Tag: third\n')
+                wait('lines:1/3')
                 os.close(w);w=-1;wait('type:adb')
             else:
                 wait('한글😀')
-                os.write(master,b'G ');wait('sel:1')
+                wait('lines:3/3')
+                os.write(master,b' ');wait('sel:1')
                 os.write(master,b'\x1b[H c')
                 end=time.monotonic()+2
                 while not copied.exists() and time.monotonic()<end:pump()

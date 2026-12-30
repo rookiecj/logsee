@@ -2,8 +2,35 @@ package usecase
 
 import (
 	"context"
+	"slices"
 	"testing"
 )
+
+func TestLogColumnsPreserveFieldOrder(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		kind LogType
+		line string
+		want []string
+	}{
+		{"threadtime", LogTypeADB, "2026-03-17 16:13:38.811  1702  2395 E Finsky:background   : content: text", []string{"2026-03-17 16:13:38.811", "1702", "2395", "E", "Finsky:background", "content: text"}},
+		{"time", LogTypeADB, "03-17 16:13:38.811 D/vhal    ( 1702): content", []string{"03-17 16:13:38.811", "D", "vhal", "1702", "content"}},
+		{"brief", LogTypeADB, "I/vhal( 1702): content", []string{"I", "vhal", "1702", "content"}},
+		{"kernel", LogTypeKernel, "[    0.123456] ERROR: content", []string{"[    0.123456]", "ERROR", "content"}},
+		{"syslog", LogTypeKernel, "Mar  7 16:13:38 localhost kernel: content", []string{"Mar  7 16:13:38", "localhost", "kernel", "content"}},
+		{"unrecognized", LogTypeADB, "unstructured line", []string{"unstructured line"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var got []string
+			for _, field := range LogColumns(tt.kind, tt.line) {
+				got = append(got, tt.line[field.Start:field.End])
+			}
+			if !slices.Equal(got, tt.want) {
+				t.Fatalf("fields = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
 
 type sliceSampler []string
 

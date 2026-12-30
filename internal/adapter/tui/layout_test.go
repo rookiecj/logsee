@@ -649,6 +649,34 @@ func TestRenderFrameHorizontallyScrollsAllLogRowsWhenWrapDisabled(t *testing.T) 
 	}
 }
 
+func TestHorizontalTabOffsetSkipsFieldPaddingAndSplitsLongFields(t *testing.T) {
+	const prefix = "03-17 16:13:38.811 123 456 D "
+	const message = ": message"
+	for _, length := range []int{20, 21} {
+		line := prefix + strings.Repeat("x", length) + "   " + message
+		messageStart := strings.Index(line, "message")
+		next := HorizontalTabOffset(usecase.LogTypeADB, line, len(prefix), false)
+		if length == 20 {
+			if next != messageStart {
+				t.Fatalf("20-character tag: next stop = %d, want message start %d", next, messageStart)
+			}
+		} else {
+			if next != len(prefix)+20 {
+				t.Fatalf("21-character tag: next stop = %d, want last character", next)
+			}
+			back := HorizontalTabOffset(usecase.LogTypeADB, line, messageStart, true)
+			if back != next {
+				t.Fatalf("reverse stop from message = %d, want %d", back, next)
+			}
+		}
+	}
+
+	plain := strings.Repeat("👩‍💻", 20) + "remaining text"
+	if got := HorizontalTabOffset(usecase.LogTypePlain, plain, 0, false); got != 40 {
+		t.Fatalf("20 emoji graphemes take 40 display cells, got %d", got)
+	}
+}
+
 func TestRenderFrameIgnoresHorizontalScrollWhenWrapEnabled(t *testing.T) {
 	frame := RenderFrame(RenderModel{
 		Width:            10,

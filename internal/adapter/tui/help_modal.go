@@ -10,7 +10,7 @@ func helpContentLines() []string {
 		"Filter: : open; Enter apply; Esc cancel edit; Down history",
 		"Search: / open; Enter apply; Esc cancel edit; Down history; Up to filter",
 		"Bookmarks: m toggle line; 1-9 jump to visible bookmark slot",
-		"Wrap: w toggle; wrap off: h/Left and l/Right/Tab scroll log body",
+		"Wrap: w toggle; wrap off: arrows by cell, Tab/Shift+Tab by field (20 max)",
 		"Selection: Shift+Up/Down/Home/End extend range; Space pick line; c copy",
 		"Signal: s open; f freeze on/off; Esc leave; selection and copy need freeze",
 		"Signal start: --signal-mode prop,client_id",

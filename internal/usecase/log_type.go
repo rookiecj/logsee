@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strings"
 )
 
 type LogType string
@@ -120,10 +121,9 @@ func DetectLogType(ctx context.Context, sampler LogLineSampler, config LogTypeCo
 func ExtractLogLevel(logType LogType, line string) (string, bool) {
 	switch logType {
 	case LogTypeADB:
-		// Every adb prefix pattern captures the level letter.
 		for _, pattern := range logPrefixPatterns[logType] {
-			if match := pattern.FindStringSubmatch(line); len(match) == 2 {
-				return normalizeADBLevel(match[1]), true
+			if match := pattern.FindStringSubmatch(line); match != nil {
+				return normalizeADBLevel(match[pattern.SubexpIndex("level")]), true
 			}
 		}
 	case LogTypeKernel:
@@ -203,10 +203,60 @@ func defaultADBPatterns() []string {
 }
 
 func defaultKernelPatterns() []string {
-	return []string{
-		`^\[[\s\d.]+\]\s+`,
-		`^\w{3}\s+\d+\s+\d{2}:\d{2}:\d{2}\s+\S+\s+kernel:`,
+	return []string{kernelTimestampPattern.String(), kernelSyslogPattern.String()}
+}
+
+// LogColumn is the byte range of a field, excluding its separators.
+type LogColumn struct{ Start, End int }
+
+// LogColumns returns fields in their original display order. An unrecognized
+// line has one column containing its entire text.
+func LogColumns(logType LogType, line string) []LogColumn {
+	patterns := logPrefixPatterns[logType]
+	if logType == LogTypeKernel {
+		patterns = []*regexp.Regexp{kernelTimestampPattern, kernelSyslogPattern}
 	}
+	for _, pattern := range patterns {
+		match := pattern.FindStringSubmatchIndex(line)
+		if match == nil {
+			continue
+		}
+		columns := make([]LogColumn, 0, 6)
+		add := func(start, end int) {
+			if start < 0 || start == end {
+				return
+			}
+			value := strings.TrimLeft(line[start:end], " \t")
+			start = end - len(value)
+			end = start + len(strings.TrimRight(value, " \t"))
+			if start < end {
+				columns = append(columns, LogColumn{start, end})
+			}
+		}
+		for i := 2; i < len(match); i += 2 {
+			add(match[i], match[i+1])
+		}
+		message := match[1]
+		if pattern == adbModernLevelPattern {
+			tagEnd := strings.Index(line[message:], ": ")
+			if tagEnd < 0 {
+				tagEnd = strings.IndexByte(line[message:], ':')
+			}
+			if tagEnd >= 0 {
+				add(message, message+tagEnd)
+				message += tagEnd + 1
+			}
+		}
+		if pattern == kernelTimestampPattern {
+			if level := kernelBracketLevelPattern.FindStringSubmatchIndex(line); level != nil {
+				add(level[2], level[3])
+				message = level[1]
+			}
+		}
+		add(message, len(line))
+		return columns
+	}
+	return []LogColumn{{0, len(line)}}
 }
 
 func normalizeADBLevel(level string) string {
@@ -230,11 +280,13 @@ func normalizeADBLevel(level string) string {
 
 var (
 	// `-v threadtime`, the logcat default; `-v year` adds the year.
-	adbModernLevelPattern = regexp.MustCompile(`^(?:\d{4}-)?\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d+\s+\d+\s+\d+\s+([VDIWEF])\s+`)
-	adbLegacyLevelPattern = regexp.MustCompile(`^([VDIWEF])/[^:]+:\s+`)
+	adbModernLevelPattern = regexp.MustCompile(`^((?:\d{4}-)?\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d+)\s+(\d+)\s+(\d+)\s+(?P<level>[VDIWEF])\s+`)
+	adbLegacyLevelPattern = regexp.MustCompile(`^(?P<level>[VDIWEF])/([^:]+?)(?:\([ \t]*(\d+)\))?:\s+`)
 	// `-v time`. logcat pads the pid to five columns, which keeps a line such
 	// as "12-30 10:00:00.000 D/tag(5): retry" out.
-	adbTimeLevelPattern       = regexp.MustCompile(`^(?:\d{4}-)?\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d+\s+([VDIWEF])/.*?\([ \d]{4,}\d\):\s*`)
+	adbTimeLevelPattern       = regexp.MustCompile(`^((?:\d{4}-)?\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d+)\s+(?P<level>[VDIWEF])/(.*?)\(([ \d]{4,}\d)\):\s*`)
+	kernelTimestampPattern    = regexp.MustCompile(`^(\[[\s\d.]+\])\s+`)
+	kernelSyslogPattern       = regexp.MustCompile(`^(\w{3}\s+\d+\s+\d{2}:\d{2}:\d{2})\s+(\S+)\s+(kernel):`)
 	kernelBracketLevelPattern = regexp.MustCompile(`^\[[\s\d.]+\]\s+([A-Z]+):`)
 
 	// logPrefixPatterns lists, per log type, the patterns that match the line

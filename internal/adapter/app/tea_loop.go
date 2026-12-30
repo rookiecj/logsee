@@ -60,6 +60,7 @@ func runBubbleTeaLoop(ctx context.Context, session usecase.InputSession, sourceP
 	if err != nil {
 		return false, err
 	}
+	state.navigation.Move(usecase.NavigationMoveLastAndFollow)
 	state.clipboard = clipboardWriter
 	if stream != nil {
 		state.readState = tui.ReadStateRead
@@ -349,6 +350,8 @@ func teaKeyToLoopInput(msg tea.KeyMsg) loopInput {
 		return eventLoopInput(loopEventHorizontalRight)
 	case tea.KeyTab:
 		return eventLoopInput(loopEventTab)
+	case tea.KeyShiftTab:
+		return eventLoopInput(loopEventShiftTab)
 	case tea.KeyF1:
 		return eventLoopInput(loopEventHelpToggle)
 	case tea.KeyCtrlN:

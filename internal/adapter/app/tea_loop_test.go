@@ -159,31 +159,46 @@ func TestTeaLoopModelShowsFilterChromeWhileEditing(t *testing.T) {
 	}
 }
 
-func TestTeaTabScrollsRightOnlyInUnwrappedLogList(t *testing.T) {
-	path := writeLoopLog(t, strings.Repeat("0123456789", 20)+"\n")
+func TestTeaTabScrollsByFieldsOnlyInUnwrappedLogList(t *testing.T) {
+	const prefix = "03-17 16:13:38.811  1702  2395 E ExampleTag: "
+	path := writeLoopLog(t, prefix+strings.Repeat("한", 25)+"\n")
 	ctx := context.Background()
 	session := usecase.InputSession{Mode: usecase.InputModeFile, SOTPath: path}
-	state, err := newLoopState(ctx, session, path, usecase.LogTypePlain, 80, 8, unboundedRecordLimit, "")
+	state, err := newLoopState(ctx, session, path, usecase.LogTypeADB, 80, 8, unboundedRecordLimit, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	tab := tea.KeyMsg{Type: tea.KeyTab}
+	shiftTab := tea.KeyMsg{Type: tea.KeyShiftTab}
+	offsets := []int{0, 20, 26, 31, 33, len(prefix), len(prefix) + 40}
+	for _, want := range offsets[1:] {
+		state.handleTeaKey(ctx, tab)
+		if state.horizontalOffset != want {
+			t.Fatalf("offset after Tab = %d, want %d", state.horizontalOffset, want)
+		}
+	}
 	state.handleTeaKey(ctx, tab)
-	if state.horizontalOffset != 1 {
-		t.Fatalf("offset after Tab = %d, want 1", state.horizontalOffset)
+	if state.horizontalOffset != offsets[len(offsets)-1] {
+		t.Fatalf("Tab moved past the last message chunk: %d", state.horizontalOffset)
+	}
+	for i := len(offsets) - 2; i >= 0; i-- {
+		state.handleTeaKey(ctx, shiftTab)
+		if state.horizontalOffset != offsets[i] {
+			t.Fatalf("offset after Shift+Tab = %d, want %d", state.horizontalOffset, offsets[i])
+		}
 	}
 
 	state.wrap = true
 	state.handleTeaKey(ctx, tab)
-	if state.horizontalOffset != 1 {
-		t.Fatalf("offset after Tab with wrap on = %d, want 1", state.horizontalOffset)
+	if state.horizontalOffset != 0 {
+		t.Fatalf("offset after Tab with wrap on = %d, want 0", state.horizontalOffset)
 	}
 
 	state.wrap = false
 	state.handleInput(ctx, byteLoopInput(':'))
 	state.handleInput(ctx, byteLoopInput('x'))
 	state.handleTeaKey(ctx, tab)
-	if state.horizontalOffset != 1 || state.filterCursor != 1 || state.filterEditingText != "x" {
+	if state.horizontalOffset != 0 || state.filterCursor != 1 || state.filterEditingText != "x" {
 		t.Fatalf("Tab in filter: offset=%d cursor=%d text=%q", state.horizontalOffset, state.filterCursor, state.filterEditingText)
 	}
 }
