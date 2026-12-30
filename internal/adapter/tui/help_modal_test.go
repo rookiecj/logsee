@@ -70,6 +70,24 @@ func TestHelpViewportLinesScrollChangesVisibleBody(t *testing.T) {
 	}
 }
 
+func TestHelpModalShowsFilterAndSearchExamplesAt60Columns(t *testing.T) {
+	const height, width = 10, 60
+	var visible strings.Builder
+	for offset := 0; offset <= HelpMaxScrollOffset(height); offset += HelpContentHeight(height) {
+		visible.WriteString(strings.Join(HelpViewportLines(offset, height, width), "\n"))
+	}
+	visible.WriteString(strings.Join(HelpViewportLines(HelpMaxScrollOffset(height), height, width), "\n"))
+	for _, example := range []string{
+		"Filter examples", "timeout retry", "timeout -retry", "error | timeout",
+		"service:prod", "level:ERROR level:WARN",
+		"Search examples", "error timeout", "error#red timeout#green", `"connection failed"#yellow`,
+	} {
+		if !strings.Contains(visible.String(), example) {
+			t.Errorf("examples at %d columns are missing %q", width, example)
+		}
+	}
+}
+
 func TestHelpModalBindsSignalKeysToTheirActions(t *testing.T) {
 	lines := helpContentLines()
 

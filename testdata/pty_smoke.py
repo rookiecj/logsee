@@ -67,6 +67,8 @@ def run_case(stream):
                 for _ in range(8):pump()
                 os.write(master,b'?');wait('Movement:')
                 os.write(master,b'\x1b[6~');wait('Selection:')
+                os.write(master,b'\x1b[F');wait('error#red timeout#green')
+                os.write(master,b'\x1b[5~');wait('level:ERROR level:WARN')
                 os.write(master,b'\x1b')
             fcntl.ioctl(master,termios.TIOCSWINSZ,struct.pack('HHHH',18,140,0,0));os.kill(pid,signal.SIGWINCH)
             for _ in range(8):pump()

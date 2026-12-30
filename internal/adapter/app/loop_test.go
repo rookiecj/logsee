@@ -452,7 +452,7 @@ func TestInteractiveLoopQuestionMarkOpensHelpFromLogList(t *testing.T) {
 	logPath := writeLoopLog(t, "one\ntwo\n")
 
 	var stdout bytes.Buffer
-	err := Run(context.Background(), cli.Options{InputPath: logPath}, strings.NewReader("?<End><Esc>q"), &stdout, RunOptions{
+	err := Run(context.Background(), cli.Options{InputPath: logPath}, strings.NewReader("?<End><PageUp><PageUp><Esc>q"), &stdout, RunOptions{
 		Width:       160,
 		Height:      12,
 		HomeDir:     t.TempDir(),
@@ -466,8 +466,10 @@ func TestInteractiveLoopQuestionMarkOpensHelpFromLogList(t *testing.T) {
 	if !containsHelpOverlay(output) {
 		t.Fatalf("output %q does not contain help overlay", output)
 	}
-	if !strings.Contains(output, "? from log list") {
-		t.Fatalf("output %q does not contain full help text", output)
+	for _, want := range []string{"? from log list", "error#red timeout#green", "level:ERROR level:WARN"} {
+		if !strings.Contains(output, want) {
+			t.Fatalf("output %q does not contain help text %q", output, want)
+		}
 	}
 	if strings.Count(output, "lines:1/2") < 2 {
 		t.Fatalf("cursor status should remain on line 1 across help open/close; output %q", output)
