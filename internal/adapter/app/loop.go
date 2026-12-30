@@ -55,6 +55,7 @@ const (
 	loopEventShiftEnd
 	loopEventHorizontalLeft
 	loopEventHorizontalRight
+	loopEventTab
 	loopEventSignalInput
 	loopEventSignalFreeze
 )
@@ -823,7 +824,7 @@ func (s *loopState) handleLogListInput(ctx context.Context, input loopInput) (bo
 		s.wrapOffset = 0
 	case loopEventHorizontalLeft:
 		return s.scrollHorizontal(-1), false
-	case loopEventHorizontalRight:
+	case loopEventHorizontalRight, loopEventTab:
 		return s.scrollHorizontal(1), false
 	case loopEventSpacePick:
 		if s.background && s.pendingSelect {
@@ -1302,6 +1303,8 @@ func byteLoopInput(b byte) loopInput {
 		return eventLoopInput(loopEventCtrlC)
 	case '\n', '\r':
 		return eventLoopInput(loopEventEnter)
+	case '\t':
+		return eventLoopInput(loopEventTab)
 	case 0x7f, 0x08:
 		return eventLoopInput(loopEventBackspace)
 	case 'q':

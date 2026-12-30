@@ -46,6 +46,7 @@ type teaLoopModel struct {
 	state             *loopState
 	stream            *stdioStream
 	noKeyInput        bool
+	userQuit          bool
 	err               error
 	jobs              *sourceJobs
 	requestID         uint64
@@ -54,10 +55,10 @@ type teaLoopModel struct {
 	appliedBytes      int64
 }
 
-func runBubbleTeaLoop(ctx context.Context, session usecase.InputSession, sourcePath string, logType usecase.LogType, width, height int, keyInput io.Reader, output io.Writer, stream *stdioStream, clipboardWriter port.ClipboardWriter, homeDir string, signal signalStartup) error {
+func runBubbleTeaLoop(ctx context.Context, session usecase.InputSession, sourcePath string, logType usecase.LogType, width, height int, keyInput io.Reader, output io.Writer, stream *stdioStream, clipboardWriter port.ClipboardWriter, homeDir string, signal signalStartup) (bool, error) {
 	state, err := newLoopState(ctx, session, sourcePath, logType, width, height, asyncRecordLimit, homeDir)
 	if err != nil {
-		return err
+		return false, err
 	}
 	state.clipboard = clipboardWriter
 	if stream != nil {
@@ -65,7 +66,7 @@ func runBubbleTeaLoop(ctx context.Context, session usecase.InputSession, sourceP
 		defer stream.cancel()
 	}
 	if err := state.startSignalMode(signal); err != nil {
-		return err
+		return false, err
 	}
 	defer state.dropSignalFeed()
 
@@ -89,12 +90,12 @@ func runBubbleTeaLoop(ctx context.Context, session usecase.InputSession, sourceP
 	)
 	finalModel, err := program.Run()
 	if err != nil {
-		return err
+		return false, err
 	}
-	if final, ok := finalModel.(teaLoopModel); ok && final.err != nil {
-		return final.err
+	if final, ok := finalModel.(teaLoopModel); ok {
+		return final.userQuit, final.err
 	}
-	return nil
+	return false, nil
 }
 
 // withSignalJob adds the next signal scan job, if there is one, to cmd.
@@ -177,6 +178,7 @@ func (m teaLoopModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.Quit
 		}
 		if quit {
+			m.userQuit = true
 			return m, tea.Quit
 		}
 		expiryCmd := m.runtimeMessageExpiryCmd(beforeMessageID)
@@ -345,6 +347,8 @@ func teaKeyToLoopInput(msg tea.KeyMsg) loopInput {
 		return eventLoopInput(loopEventHorizontalLeft)
 	case tea.KeyRight:
 		return eventLoopInput(loopEventHorizontalRight)
+	case tea.KeyTab:
+		return eventLoopInput(loopEventTab)
 	case tea.KeyF1:
 		return eventLoopInput(loopEventHelpToggle)
 	case tea.KeyCtrlN:
@@ -466,6 +470,7 @@ func (m teaLoopModel) updateAsync(msg tea.Msg) (tea.Model, tea.Cmd) {
 		beforeIntent := s.intentRevision
 		_, quit := s.handleTeaKey(m.ctx, msg)
 		if quit {
+			m.userQuit = true
 			return m, tea.Quit
 		}
 		if beforeIntent != s.intentRevision || s.pendingCopy || s.pendingSelect || s.pendingSearch || beforeCursor != s.navigation.CursorOutputIndex() || beforeScroll != s.navigation.ScrollOffset() || beforeFollow != s.navigation.Follow() || beforeRevision != s.filterRevision {

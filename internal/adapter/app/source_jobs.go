@@ -127,8 +127,16 @@ func (j *sourceJobs) run() {
 		}
 	}
 }
-func sourceReplaced(before, after os.FileInfo) bool {
-	return before != nil && (!os.SameFile(before, after) || after.Size() < before.Size() || after.Size() == before.Size() && !after.ModTime().Equal(before.ModTime()))
+func sourceReplaced(mode usecase.InputMode, before, after os.FileInfo) bool {
+	if before == nil {
+		return false
+	}
+	if !os.SameFile(before, after) || after.Size() < before.Size() {
+		return true
+	}
+	// The app owns the append-only stdio SOT. An in-flight write can change
+	// its mtime before stat observes the larger size.
+	return mode != usecase.InputModeStdio && after.Size() == before.Size() && !after.ModTime().Equal(before.ModTime())
 }
 func (j *sourceJobs) execute(ctx context.Context, req sourceRequest) (result sourceResult) {
 	result.ID = req.ID
@@ -140,7 +148,7 @@ func (j *sourceJobs) execute(ctx context.Context, req sourceRequest) (result sou
 		result.Err = fmt.Errorf("stat rendered SOT: %w", err)
 		return
 	}
-	result.Replaced = sourceReplaced(j.info, info)
+	result.Replaced = sourceReplaced(req.Session.Mode, j.info, info)
 	if result.Replaced {
 		j.generation++
 	}
@@ -333,7 +341,7 @@ func (j *sourceJobs) execute(ctx context.Context, req sourceRequest) (result sou
 		result.Err = e
 		return
 	}
-	if sourceReplaced(info, after) {
+	if sourceReplaced(req.Session.Mode, info, after) {
 		result.Retry = true
 	}
 	return

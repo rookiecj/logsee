@@ -1,7 +1,10 @@
 package clipboard
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
+	"io"
 	"os/exec"
 	"runtime"
 	"testing"
@@ -25,8 +28,8 @@ func TestDefaultCommandNameMatchesPlatform(t *testing.T) {
 	}
 }
 
-func TestDefaultWriterTypeMatchesPlatform(t *testing.T) {
-	writer := DefaultWriter()
+func TestDefaultWriterUsesOnlyNativeAdapterForNonTerminalOutput(t *testing.T) {
+	writer := DefaultWriter(io.Discard)
 	switch runtime.GOOS {
 	case "darwin":
 		if _, ok := writer.(PbcopyWriter); !ok {
@@ -36,6 +39,22 @@ func TestDefaultWriterTypeMatchesPlatform(t *testing.T) {
 		if _, ok := writer.(XclipWriter); !ok {
 			t.Fatalf("writer type = %T, want XclipWriter", writer)
 		}
+	}
+}
+
+func TestTerminalFallbackWritesClipboardAfterNativeFailure(t *testing.T) {
+	const text = "first line\n한글😀"
+	var output bytes.Buffer
+	writer := terminalFallback{
+		native: XclipWriter{Command: "/no/such/xclip"},
+		output: &output,
+	}
+	if err := writer.WriteText(context.Background(), text); err != nil {
+		t.Fatalf("write clipboard: %v", err)
+	}
+	want := "\x1b]52;c;" + base64.StdEncoding.EncodeToString([]byte(text)) + "\x07"
+	if got := output.String(); got != want {
+		t.Fatalf("terminal clipboard sequence = %q, want %q", got, want)
 	}
 }
 

@@ -35,6 +35,7 @@ type RunOptions struct {
 	KeyInput     io.Reader
 	UseBubbleTea bool
 	Clipboard    port.ClipboardWriter
+	OnUserQuit   func() // Called when a quit key closes the Bubble Tea UI.
 }
 
 func Run(ctx context.Context, options cli.Options, stdin io.Reader, stdout io.Writer, runOptions RunOptions) (runErr error) {
@@ -111,10 +112,14 @@ func Run(ctx context.Context, options cli.Options, stdin io.Reader, stdout io.Wr
 		}
 		clipboardWriter := runOptions.Clipboard
 		if clipboardWriter == nil {
-			clipboardWriter = clipboardadapter.DefaultWriter()
+			clipboardWriter = clipboardadapter.DefaultWriter(stdout)
 		}
 		if runOptions.UseBubbleTea {
-			return runBubbleTeaLoop(ctx, session, sourcePath, logType, width, height, keyInput, stdout, stream, clipboardWriter, homeDir, startupSignal(options))
+			userQuit, err := runBubbleTeaLoop(ctx, session, sourcePath, logType, width, height, keyInput, stdout, stream, clipboardWriter, homeDir, startupSignal(options))
+			if userQuit && runOptions.OnUserQuit != nil {
+				runOptions.OnUserQuit()
+			}
+			return err
 		}
 		return runInteractiveLoop(ctx, session, sourcePath, logType, width, height, keyInput, stdout, stream, clipboardWriter, homeDir, startupSignal(options))
 	}
@@ -789,7 +794,7 @@ func (s *loopState) refreshLogFromSOT(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("refresh SOT: stat rendered SOT: %w", err)
 	}
-	replaced := s.sourceInfo != nil && (!os.SameFile(s.sourceInfo, info) || info.Size() < s.sourceInfo.Size() || info.Size() == s.sourceInfo.Size() && !info.ModTime().Equal(s.sourceInfo.ModTime()))
+	replaced := sourceReplaced(s.session.Mode, s.sourceInfo, info)
 	s.sourceInfo = info
 	if replaced && s.lineIndex != nil {
 		index, err := buildFileLineIndex(ctx, s.sourcePath)

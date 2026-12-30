@@ -15,6 +15,13 @@ help, resize, quit, raw stdio preservation and terminal restoration. It answers
 terminal color/cursor queries so initialization does not depend on a terminal
 emulator. It does not write the desktop clipboard or the user's input history.
 
+To check that quitting an idle foreground pipeline returns to the Bash prompt:
+
+```sh
+make build
+python3 testdata/pty_pipeline_quit.py ./bin/logsee
+```
+
 ## Live stdin and keyboard latency
 
 `pty_perf.py` runs the CLI in a controlling PTY with a separate input pipe.

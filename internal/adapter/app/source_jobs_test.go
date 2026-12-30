@@ -90,6 +90,70 @@ func TestFileFollowRefreshesWithoutKey(t *testing.T) {
 	}
 }
 
+func TestStdioCursorStaysOnPausedLineWhenAppendUpdatesMtimeFirst(t *testing.T) {
+	stream := startStdinStream(t)
+	const initial = "one\ntwo\nthree\n"
+	stream.publish(t, initial, len(initial))
+	ctx := context.Background()
+	state, err := newLoopState(ctx, stream.session, stream.sourcePath, usecase.LogTypePlain, 120, 10, asyncRecordLimit, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	jobs := newSourceJobs(ctx, stream.sourcePath)
+	defer jobs.Close()
+	model := teaLoopModel{ctx: ctx, state: state, jobs: jobs}
+	update := func(msg tea.Msg) {
+		next, _ := model.Update(msg)
+		model = next.(teaLoopModel)
+	}
+	applyRefresh := func() {
+		t.Helper()
+		select {
+		case result := <-jobs.results:
+			if result.Err != nil {
+				t.Fatal(result.Err)
+			}
+			update(result)
+		case <-time.After(time.Second):
+			t.Fatal("source refresh did not finish")
+		}
+	}
+	model.submitSource()
+	applyRefresh()
+	update(tea.KeyMsg{Type: tea.KeyEnd})
+	applyRefresh()
+	update(tea.KeyMsg{Type: tea.KeyUp})
+	applyRefresh()
+	if state.navigation.Follow() || state.cursorRawLine() != 2 {
+		t.Fatalf("after Up: cursor=%d follow=%t", state.cursorRawLine(), state.navigation.Follow())
+	}
+	generation := model.appliedGeneration
+
+	// A stat during an append can observe a new mtime before the size grows.
+	info, err := os.Stat(stream.sourcePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stamp := info.ModTime().Add(time.Second)
+	if err := os.Chtimes(stream.sourcePath, stamp, stamp); err != nil {
+		t.Fatal(err)
+	}
+	model.submitSource()
+	applyRefresh()
+	if got := state.cursorRawLine(); got != 2 {
+		t.Fatalf("cursor moved to line %d before new log bytes arrived, want 2", got)
+	}
+
+	const appended = "four\n"
+	stream.publish(t, appended, len(initial)+len(appended))
+	model.submitSource()
+	applyRefresh()
+	if state.navigation.Follow() || state.cursorRawLine() != 2 || state.totalRawLines != 4 || model.appliedGeneration != generation {
+		t.Fatalf("after append: cursor=%d follow=%t lines=%d generation=%d (want %d)",
+			state.cursorRawLine(), state.navigation.Follow(), state.totalRawLines, model.appliedGeneration, generation)
+	}
+}
+
 func kvLogLines(n int) []string {
 	lines := make([]string, n)
 	for i := range lines {

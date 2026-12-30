@@ -159,6 +159,35 @@ func TestTeaLoopModelShowsFilterChromeWhileEditing(t *testing.T) {
 	}
 }
 
+func TestTeaTabScrollsRightOnlyInUnwrappedLogList(t *testing.T) {
+	path := writeLoopLog(t, strings.Repeat("0123456789", 20)+"\n")
+	ctx := context.Background()
+	session := usecase.InputSession{Mode: usecase.InputModeFile, SOTPath: path}
+	state, err := newLoopState(ctx, session, path, usecase.LogTypePlain, 80, 8, unboundedRecordLimit, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tab := tea.KeyMsg{Type: tea.KeyTab}
+	state.handleTeaKey(ctx, tab)
+	if state.horizontalOffset != 1 {
+		t.Fatalf("offset after Tab = %d, want 1", state.horizontalOffset)
+	}
+
+	state.wrap = true
+	state.handleTeaKey(ctx, tab)
+	if state.horizontalOffset != 1 {
+		t.Fatalf("offset after Tab with wrap on = %d, want 1", state.horizontalOffset)
+	}
+
+	state.wrap = false
+	state.handleInput(ctx, byteLoopInput(':'))
+	state.handleInput(ctx, byteLoopInput('x'))
+	state.handleTeaKey(ctx, tab)
+	if state.horizontalOffset != 1 || state.filterCursor != 1 || state.filterEditingText != "x" {
+		t.Fatalf("Tab in filter: offset=%d cursor=%d text=%q", state.horizontalOffset, state.filterCursor, state.filterEditingText)
+	}
+}
+
 func TestTeaLoopModelClearsCopyMessageAfterExpiry(t *testing.T) {
 	logPath := writeLoopLog(t, "copy me\n")
 	session := usecase.InputSession{

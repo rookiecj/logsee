@@ -60,9 +60,11 @@ func runWithDeps(args []string, stdin io.Reader, stdout io.Writer, stderr io.Wri
 		return 0
 	}
 
+	userQuit := false
 	runOptions := app.RunOptions{
 		Interactive:  true,
 		UseBubbleTea: true,
+		OnUserQuit:   func() { userQuit = true },
 	}
 	closeKeyInput := func() {}
 	if isStdioInputPath(options.InputPath) && deps.openTTY != nil {
@@ -76,7 +78,11 @@ func runWithDeps(args []string, stdin io.Reader, stdout io.Writer, stderr io.Wri
 	}
 	defer closeKeyInput()
 
-	if err := deps.runApp(context.Background(), options, stdin, stdout, runOptions); err != nil {
+	err = deps.runApp(context.Background(), options, stdin, stdout, runOptions)
+	if userQuit && isStdioInputPath(options.InputPath) {
+		interruptForegroundPipeline(stdin, runOptions.KeyInput)
+	}
+	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
